@@ -218,7 +218,24 @@ def llm_config():
 
 def payload(messages,stream=False,max_tokens=None):
     _,base,model=llm_config()
-    body={'model':model,'messages':messages,'stream':stream,'max_tokens':max_tokens or settings.get().chat.max_tokens}
+    config=settings.get().chat
+    body={'model':model,'messages':messages,'stream':stream}
+    token_limit=max_tokens or config.max_tokens
+    if model.startswith('kimi-k3'):
+        body.update(max_completion_tokens=token_limit,reasoning_effort=config.reasoning_effort)
+        schema=None
+        try:
+            request=json.loads(messages[-1].get('content',''))
+            schema=next((request.get(name) for name in (
+                'answer_schema','verification_schema','coverage_schema','retrieval_queries_schema'
+            ) if isinstance(request.get(name),dict)),None)
+        except (TypeError,ValueError,json.JSONDecodeError):
+            pass
+        if schema:
+            body['response_format']={'type':'json_schema','json_schema':{
+                'name':'rag_structured_response','strict':True,'schema':schema}}
+    else:
+        body['max_tokens']=token_limit
     if stream:
         body['stream_options']={'include_usage':True}
     # These official models default to reasoning, which shares the output budget
@@ -232,20 +249,74 @@ def model_error(status):
     return {401:'模型密钥无效或已失效',402:'模型服务余额不足',403:'模型访问被拒绝',429:'模型请求限流或额度不足'}.get(status,f'模型服务返回 HTTP {status}，请检查模型名称和服务状态')
 
 _chat_client: ContextVar[httpx.AsyncClient | None] = ContextVar('chat_http_client', default=None)
+_application_chat_client: httpx.AsyncClient | None = None
+
+
+def chat_timeout():
+    try:
+        connect=max(2.0,min(15.0,float(os.getenv('RAG_CHAT_CONNECT_TIMEOUT_SECONDS','8'))))
+    except ValueError:
+        connect=8.0
+    return httpx.Timeout(settings.get().chat.timeout_seconds,connect=connect,pool=5)
+
+
+def chat_network_options():
+    """Keep Kimi traffic off an accidental VPN proxy unless explicitly requested."""
+    mode=os.getenv('RAG_CHAT_NETWORK_MODE','direct').strip().lower() or 'direct'
+    if mode=='direct':
+        return {'trust_env':False}
+    if mode=='system':
+        return {'trust_env':True}
+    if mode=='proxy':
+        proxy=os.getenv('RAG_CHAT_PROXY_URL','').strip()
+        if not proxy:
+            raise RuntimeError('RAG_CHAT_NETWORK_MODE=proxy 时必须配置 RAG_CHAT_PROXY_URL')
+        return {'trust_env':False,'proxy':proxy}
+    raise RuntimeError('RAG_CHAT_NETWORK_MODE 仅支持 direct、system 或 proxy')
 
 
 def new_chat_client():
-    return httpx.AsyncClient(timeout=httpx.Timeout(settings.get().chat.timeout_seconds, connect=15))
+    return httpx.AsyncClient(timeout=chat_timeout(),limits=httpx.Limits(
+        max_connections=20,max_keepalive_connections=10,keepalive_expiry=120),
+        **chat_network_options())
+
+
+async def start_chat_client():
+    global _application_chat_client
+    if os.getenv('PYTEST_CURRENT_TEST') or os.getenv('KIMI_API_KEY','').startswith('test-only'):
+        return None
+    if _application_chat_client is None or _application_chat_client.is_closed:
+        _application_chat_client=new_chat_client()
+    return _application_chat_client
+
+
+async def stop_chat_client():
+    global _application_chat_client
+    if _application_chat_client is not None and not _application_chat_client.is_closed:
+        await _application_chat_client.aclose()
+    _application_chat_client=None
+
+
+async def prewarm_chat_client():
+    """Establish DNS/TCP/TLS before the first user question without generating tokens."""
+    key,base,_=llm_config()
+    if key.startswith('test-only'):
+        return {'status':'skipped'}
+    client=await start_chat_client()
+    response=await client.get(base+'/models',headers={'Authorization':f'Bearer {key}'},timeout=chat_timeout())
+    if response.status_code>=400:
+        raise RuntimeError(model_error(response.status_code))
+    return {'status':'ready','status_code':response.status_code}
 
 
 @asynccontextmanager
 async def chat_session():
-    async with new_chat_client() as client:
-        token = _chat_client.set(client)
-        try:
-            yield
-        finally:
-            _chat_client.reset(token)
+    client=await start_chat_client()
+    token = _chat_client.set(client)
+    try:
+        yield
+    finally:
+        _chat_client.reset(token)
 
 
 async def llm_stream(messages,max_tokens=None):
@@ -256,9 +327,10 @@ async def llm_stream(messages,max_tokens=None):
     usage={}
     finished=False
     try:
-        shared = _chat_client.get()
+        shared = None if os.getenv('PYTEST_CURRENT_TEST') else (_chat_client.get() or _application_chat_client)
         async with (nullcontext(shared) if shared is not None else new_chat_client()) as client:
-            async with client.stream('POST',base+'/chat/completions',headers={'Authorization':f'Bearer {key}'},json=payload(messages,True,max_tokens)) as response:
+            async with client.stream('POST',base+'/chat/completions',headers={'Authorization':f'Bearer {key}'},
+                                     json=payload(messages,True,max_tokens),timeout=chat_timeout()) as response:
                 status_code=response.status_code
                 if response.status_code!=200:
                     raise RuntimeError(model_error(response.status_code))
@@ -431,7 +503,8 @@ async def cache_local_embeddings(texts):
     except (RuntimeError,ValueError,KeyError,TypeError):
         raise HTTPException(503,'本地语义模型或向量缓存无效，请检查模型文件与缓存；未退回 TF-IDF') from None
 
-async def retrieve(query,kb_ids,mode=None,top_k=None,rerank=None,expand_queries=True,*,split_question=False):
+async def _retrieve_once(query,kb_ids,mode=None,top_k=None,rerank=None,expand_queries=True,*,split_question=False,
+                         wait_for_rewrite=False):
     from . import retrieval_planner,search_index
     config=settings.get().retrieval
     mode=mode or config.mode
@@ -450,7 +523,7 @@ async def retrieve(query,kb_ids,mode=None,top_k=None,rerank=None,expand_queries=
     query_vectors={}
     preplanned=None
     async def plan(items):
-        queries, meta = await retrieval_planner.expand(query, kb_ids, items)
+        queries, meta = await retrieval_planner.expand(query, kb_ids, items, wait_for_result=wait_for_rewrite)
         if split_question and not any(route['group'].startswith('part-') for route in queries):
             parts = retrieval_planner.explicit_parts(query)
             if parts:
@@ -460,8 +533,14 @@ async def retrieve(query,kb_ids,mode=None,top_k=None,rerank=None,expand_queries=
 
     if not expand_queries:
         original=[{'query':query,'group':'question','weight':1.0,'language':'original'}]
-        preplanned=(original,{'policy':retrieval_planner.POLICY,'status':'explicit-template-topic',
-                              'corpus_languages':[],'queries':original,'warnings':[]})
+        explicit_meta={'policy':retrieval_planner.POLICY,'status':'explicit-template-topic',
+                       'corpus_languages':[],'queries':original,'warnings':[]}
+        if split_question:
+            parts=retrieval_planner.explicit_parts(query)
+            if parts:
+                original=[*original,*parts]
+                explicit_meta.update(queries=original,local_split=True)
+        preplanned=(original,explicit_meta)
     if search_index.ready(mode):
         if preplanned is None:
             preplanned=await plan(search_index.language_samples(kb_ids))
@@ -720,9 +799,43 @@ async def retrieve(query,kb_ids,mode=None,top_k=None,rerank=None,expand_queries=
         'main_result_count':main_count,'context_result_count':len(out)-main_count,
         'knowledge_base_ids':list(kb_ids),'search_index':'postgresql-fts-pgvector' if indexed_ids is not None else 'application-scan',
         'query_expansion':expansion,
+        'candidate_limit':search_index.candidate_limit(top_k) if indexed_ids is not None else None,
+        'hnsw_ef_search':search_index.hnsw_ef_search() if indexed_ids is not None and mode!='keyword' else None,
         'topic_anchors':sorted(anchor_docs),'covered_topic_anchors':sorted(covered_anchors),
         'part_coverage':{group:sum(any(m['group']==group for m in item['matched_queries']) for item in out)
                          for group in group_scores if group.startswith('part-')}}
+
+
+async def retrieve(query,kb_ids,mode=None,top_k=None,rerank=None,expand_queries=True,*,split_question=False):
+    """Retrieve locally first; pay the LLM rewrite cost only after an empty evidence pass.
+
+    BGE-M3 is multilingual, so the original query normally retrieves Chinese and
+    English passages directly.  A Kimi rewrite remains a recall fallback instead
+    of adding latency (and model contention) to every successful question.
+    """
+    config=settings.get()
+    local_first=(expand_queries and config.retrieval.cross_language
+                 and config.embedding.provider=='local')
+    if not local_first:
+        return await _retrieve_once(query,kb_ids,mode,top_k,rerank,expand_queries,
+                                    split_question=split_question)
+
+    evidence,meta=await _retrieve_once(query,kb_ids,mode,top_k,rerank,False,
+                                       split_question=split_question)
+    if evidence:
+        original=[{'query':query,'group':'question','weight':1.0,'language':'original'}]
+        meta['query_expansion']={
+            'policy':'local-bge-first-v1','status':'local-first','trigger':'evidence-found',
+            'queries':original,'warnings':[],
+        }
+        return evidence,meta
+
+    evidence,meta=await _retrieve_once(query,kb_ids,mode,top_k,rerank,True,
+                                       split_question=split_question,wait_for_rewrite=True)
+    expansion=dict(meta.get('query_expansion') or {})
+    expansion.update(policy='local-bge-first-v1',trigger='no-evidence')
+    meta['query_expansion']=expansion
+    return evidence,meta
 
 def evidence_prompt(question,citations,history=None,answer_schema=None):
     evidence=[{'reference':i,'document':c['name'],'section':c['section'],'page':c['page'],'version':c['version'],'text':c['text']}

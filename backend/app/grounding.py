@@ -246,12 +246,19 @@ async def _citation_first_stream(question,evidence,history,authorize):
                 except Exception as error:errors.append(error)
                 if answer is not None:break
             # A fast malformed response gets exactly one independent retry.
-            if answer is None and not tasks and len(errors)==1:
+            if (answer is None and not tasks and len(errors)==1
+                    and not isinstance(errors[0],RuntimeError)):
                 tasks.append(asyncio.create_task(collect(4096)))
     finally:
         for task in tasks:task.cancel()
         if tasks:await asyncio.gather(*tasks,return_exceptions=True)
     if answer is None:
+        # Provider/network failures are operational errors, not proof that the
+        # knowledge base lacks evidence. Let the API emit an explicit error
+        # event instead of disguising the failure as an evidence refusal.
+        provider_errors=[error for error in errors if isinstance(error,RuntimeError)]
+        if provider_errors:
+            raise provider_errors[-1]
         # A malformed structured answer is never exposed to the user.
         yield {'type':'verification','checks':[{'claim_id':1,'references':[],
             'status':'rejected','reason_code':'structured_answer_invalid',

@@ -2,7 +2,7 @@
 
 知源 RAG 是一个面向课程实践和内部知识管理场景的多模态知识库系统。系统以 Vue 3 和 FastAPI 为应用框架，使用 PostgreSQL、pgvector、MinIO 和独立 worker 构成服务端工程骨架，通过本地 BGE 模型完成语义向量与重排，并调用 Kimi 完成受证据约束的问答、事实核验和报告生成。
 
-当前版本：`v0.13.0`
+当前版本：`v1.4.0`
 
 > 本仓库不包含模型权重、运行数据库、对象存储数据、虚拟环境、前端依赖或 API 密钥。
 
@@ -26,7 +26,7 @@
 - 本地 `BAAI/bge-m3` 生成 1024 维语义向量。
 - PostgreSQL `pgvector HNSW` 执行向量候选召回。
 - PostgreSQL `GIN` 全文索引及 BM25 信号执行关键词召回。
-- 使用 RRF 融合向量和关键词结果，再由 `BAAI/bge-reranker-v2-m3` 重排。
+- 使用 RRF 融合向量和关键词结果；CPU 部署默认采用轻量词项重排，也可按评测结果启用 `BAAI/bge-reranker-v2-m3`。
 - 支持中英文查询改写、跨语言召回、知识库权限过滤和报告分章检索。
 - 保存查询参数、候选排名、各阶段分数、模型版本和检索快照。
 
@@ -190,6 +190,14 @@ python -m venv .venv
 
 模型脚本下载固定版本并校验权重，不会把知识库内容上传至模型仓库。
 
+PostgreSQL 已有文档需要启用索引加速时，先预检，再执行切换和回填：
+
+```powershell
+.\.venv\Scripts\python.exe activate_retrieval_acceleration.py
+.\.venv\Scripts\python.exe activate_retrieval_acceleration.py --apply
+.\.venv\Scripts\python.exe benchmark_retrieval.py --repeats 2
+```
+
 扫描 PDF、图片的本地 OCR 和便携 ffmpeg 可选安装：
 
 ```powershell
@@ -228,9 +236,13 @@ Copy-Item .env.example .env
 ```dotenv
 KIMI_API_KEY=请填写重新生成的有效密钥
 KIMI_BASE_URL=https://api.moonshot.cn/v1
-KIMI_MODEL=kimi-k2.6
+KIMI_MODEL=kimi-k3.1-pro-highspeed
+KIMI_REASONING_EFFORT=low
+RAG_CHAT_CONNECT_TIMEOUT_SECONDS=8
+RAG_CHAT_NETWORK_MODE=direct
+RAG_CHAT_PROXY_URL=
 RAG_QA_VERIFICATION_MODE=citation-first
-RAG_QA_HEDGE_DELAY_SECONDS=8
+RAG_QA_HEDGE_DELAY_SECONDS=0
 RAG_LOGIN_FAILURE_LIMIT=5
 RAG_LOGIN_LOCK_MINUTES=15
 
@@ -261,6 +273,11 @@ RAG_FFMPEG_PATH=
 ```
 
 不要提交 `backend/.env`。前端不会读取或返回模型密钥。
+
+Kimi 默认使用 `RAG_CHAT_NETWORK_MODE=direct` 直连，不读取进程继承的
+`HTTP_PROXY`、`HTTPS_PROXY`，可避免校园网下误走 VPN 节点。确需使用系统代理时改为
+`system`；需指定代理时改为 `proxy` 并填写 `RAG_CHAT_PROXY_URL`。模型连接或超时错误会
+作为模型服务错误返回，不再显示为“知识库证据不足”。
 
 首次使用 MinIO 时创建私有桶：
 
@@ -405,6 +422,9 @@ pnpm build
 - [需求与设计文档迭代差距分析](docs/需求与设计文档迭代差距分析_V1.0.md)
 - [小组文档迭代与模块分工](docs/小组文档迭代与模块分工_V1.0.md)
 - [本周更新说明](docs/weekly/本周更新说明_20261127.md)
+- [下一阶段功能优化计划](docs/weekly/下一阶段功能优化计划_20261202.md)
+- [四日迭代发布计划与验收记录](docs/weekly/四日迭代发布计划与验收记录_20261202.md)
+- [版本变更记录](CHANGELOG.md)
 - [本周需求追溯矩阵汇报 PPT](docs/presentations/知源RAG_本周项目汇报_20261127_需求追溯矩阵.pptx)
 - [182 条固定清单重测结果](docs/testing/legacy-182-rerun-20261125.xml)
 - [存储与工作进程升级指南](docs/storage-upgrade.md)
@@ -420,6 +440,11 @@ pnpm build
 
 | 版本 | 主要变化 |
 | --- | --- |
+| 1.4.0 | 收敛问答对、知识检索和登录页面；测试性信息默认折叠或移除 |
+| 1.3.0 | 启用 BGE-M3 + PostgreSQL FTS/pgvector/HNSW，加速混合检索并加入启动预热和基准脚本 |
+| 1.2.0 | 问答对字段即时校验、同库重复问题拦截、并发编辑冲突提示 |
+| 1.1.0 | 问答对 CSV/XLSX 批量导入、导入前预检和整批原子写入 |
+| 1.0.0 | 中期稳定基线：工程骨架、核心业务模块、权限、存储、审计及自动化测试达到可演示状态 |
 | 0.13.0 | 版本化问答对知识库、三路检索、置信度路由、文档 RAG 回退、来源引用和反馈统计 |
 | 0.12.0 | 语音与视频转写、HTML 结构化解析、图片 OCR 扩展、网页/API/对象存储/网盘/数据库数据源导入 |
 | 0.11.0 | PostgreSQL、pgvector、MinIO、独立 worker 和服务端检索索引 |
