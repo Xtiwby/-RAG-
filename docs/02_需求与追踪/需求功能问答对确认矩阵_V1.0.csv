@@ -1,5 +1,5 @@
 需求编号,模块,优先级,确认问题,预期答案摘要,状态,主要验证用例
-FR-KB-01,RAG检索与知识接入,P0,"管理员能否创建、编辑、停用和归档知识库并保存检索参数？","能；停用或归档后不可用于新问答，历史对象仍可追溯。",已实现,test_kb_admin_edit_disable_archive_and_historical_scope
+FR-KB-01,RAG检索与知识接入,P0,"管理员能否创建和归档知识库，可维护成员能否编辑信息？","能；教师和普通用户按本库授权编辑信息，只读不可修改；归档后不可用于新问答，历史对象仍可追溯。",已实现,test_kb_admin_edit_archive_and_historical_scope
 FR-KB-02,RAG检索与知识接入,P1,"是否支持本期约定的配置式数据源接入？","支持配置式网页/API、数据库快照、S3单对象和HTTP/WebDAV直链；完整企业连接器不纳入本期范围。",已实现,"test_import_configured_sources; test_data_source_config.py"
 FR-KB-03,RAG检索与知识接入,P0,"是否逐阶段处理文档并记录进度和错误？","能；上传、解析、切分和索引均记录事件，失败可重试。",已实现,test_document_stage_events_failure_retry_and_atomic_index
 FR-KB-04,RAG检索与知识接入,P0,"是否保存原文件、结构化文本、位置、片段、哈希和版本？","是；引用可回到相应版本和目标原文窗口。",已实现,test_document_compact_window_locates_cited_chunk

@@ -1,7 +1,7 @@
 <script setup>
 import {computed,defineAsyncComponent,nextTick,ref,watch} from 'vue'
 import {useRoute,useRouter} from 'vue-router'
-import {api,download,can} from '../api'
+import {api,download} from '../api'
 import {labelOf} from '../ui'
 import DocumentOriginal from '../components/DocumentOriginal.vue'
 import ProcessingPanel from '../components/ProcessingPanel.vue'
@@ -75,7 +75,7 @@ async function vision(){busy.value=true;error.value='';try{const result=await ap
  <div class="page-intro"><div><h2>{{doc?.name||'文档原文'}}</h2><p>查看原文件、历史版本和检索片段</p></div><router-link to="/documents" class="secondary-button">返回文档列表</router-link></div>
  <div v-if="error" class="error-banner">{{error}}</div>
  <template v-if="doc">
-  <div class="card metadata"><div class="toolbar"><span class="badge">{{doc.version}}</span><span>{{labelOf(doc.status)}}</span><select class="select versions" :value="doc.id" @change="router.push(`/documents/${$event.target.value}`)"><option v-for="v in doc.versions" :value="v.id" :key="v.id">{{v.version}} · {{v.created_at}}</option></select></div><details class="technical"><summary>文件校验信息</summary><p>原文件 SHA-256：<code>{{doc.sha256}}</code></p></details><p>{{doc.page_count?`共 ${doc.page_count} 个物理页 / 幻灯片`:'此格式不提供可靠物理页码，按章节和片段定位'}} · {{doc.chunk_count}} 个片段</p><p v-if="!doc.has_original" class="error-banner">原文件不可用；历史演示只保留当时的文本，上传未完成的记录可重新上传。</p><p v-if="doc.parse_error&&doc.status!=='needs_extraction'" class="error-banner">{{doc.parse_error}}</p><div class="toolbar"><button v-if="doc.has_original" class="secondary-button" @click="save">下载原文件</button><button v-if="can('kb.write')&&doc.has_original&&doc.status==='ready'&&imageTypes.includes(doc.file_type)" class="primary-button" :disabled="busy" @click="vision">{{busy?'视觉解析中…':'重新视觉解析（生成新版本）'}}</button></div></div>
+  <div class="card metadata"><div class="toolbar"><span class="badge">{{doc.version}}</span><span>{{labelOf(doc.status)}}</span><select class="select versions" :value="doc.id" @change="router.push(`/documents/${$event.target.value}`)"><option v-for="v in doc.versions" :value="v.id" :key="v.id">{{v.version}} · {{v.created_at}}</option></select></div><details class="technical"><summary>文件校验信息</summary><p>原文件 SHA-256：<code>{{doc.sha256}}</code></p></details><p>{{doc.page_count?`共 ${doc.page_count} 个物理页 / 幻灯片`:'此格式不提供可靠物理页码，按章节和片段定位'}} · {{doc.chunk_count}} 个片段</p><p v-if="!doc.has_original" class="error-banner">原文件不可用；历史演示只保留当时的文本，上传未完成的记录可重新上传。</p><p v-if="doc.parse_error&&doc.status!=='needs_extraction'" class="error-banner">{{doc.parse_error}}</p><div class="toolbar"><button v-if="doc.has_original" class="secondary-button" @click="save">下载原文件</button><button v-if="doc.can_maintain&&doc.has_original&&doc.status==='ready'&&imageTypes.includes(doc.file_type)" class="primary-button" :disabled="busy" @click="vision">{{busy?'视觉解析中…':'重新视觉解析（生成新版本）'}}</button></div></div>
   <div v-if="doc.has_original||route.query.view==='original'" class="toolbar document-panes" role="group" aria-label="文档查看方式">
     <button v-if="route.query.view==='original'&&route.query.chunk" type="button" class="secondary-button" :aria-pressed="activePane==='citation'" @click="showCitation">引用原文</button>
     <button v-if="doc.has_original" type="button" class="secondary-button" :aria-pressed="activePane==='original'" @click="activePane='original'">{{route.query.view==='original'?'完整原文件':'原文'}}</button>

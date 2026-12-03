@@ -206,7 +206,7 @@ results, pipeline = await rag.retrieve(
 | `401` | 未登录、令牌过期或账号已停用 |
 | `403` | 功能权限不足或知识库不在授权范围内 |
 | `404` | 资源不存在、原件缺失或指定片段不属于该文档版本 |
-| `409` | 知识库停用或归档、文档已移除或任务状态冲突 |
+| `409` | 知识库归档、文档已移除或任务状态冲突 |
 | `413` / `415` | 文件超限或扩展名不受支持 |
 | `422` | 字段、文件名、分页、查询或视觉解析输入校验失败 |
 | `502` / `503` | 上游服务响应失败，或必要模型未配置、不可用或推理失败 |
@@ -221,3 +221,11 @@ results, pipeline = await rag.retrieve(
 | RAG-04 | `retrieve()`、`search_index.candidates()` | [检索测试](../../backend/tests/test_retrieval_v08.py)、[语义模型测试](../../backend/tests/test_semantic_v09.py) |
 | RAG-05 | `reindex_handler()`、`commit_index()`、`delete_document()` | [API 测试](../../backend/tests/test_api.py)中的重试与版本追溯，[语义索引测试](../../backend/tests/test_semantic_v09.py)中的失败版本保护 |
 | RAG-06 | `retrieve()`、问答的 `prepare_question()`、报告的 `retrieve_section()` | [问答 API 测试](../../backend/tests/test_api.py)中的证据和来源定位，[语义模型测试](../../backend/tests/test_semantic_v09.py)中的章节检索 |
+
+### 知识库维护授权（V1.6）
+
+教师和普通用户具有本库可维护授权且角色具备知识库读取权限时，可编辑名称和说明，并上传、移除库内文档；只读成员无上述修改权限。此授权不授予全局创建知识库权限；可见范围修改、团队成员管理、归档、重新启用和删除空知识库仍仅限系统管理员。
+
+知识库列表、文档列表、详情和处理进度返回 `can_maintain`，前端据此展示编辑、上传、移除和处理入口；后端按当前授权复核，降为只读或撤权后立即拒绝写入。
+
+只读知识库页面不展示上传入口；选定知识库后，上传目标限定为该库，不得回退到其他可维护知识库。

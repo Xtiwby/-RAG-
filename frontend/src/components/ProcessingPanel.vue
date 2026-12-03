@@ -1,6 +1,6 @@
 <script setup>
 import {computed,onMounted,onUnmounted,ref,watch} from 'vue'
-import {api,can} from '../api'
+import {api} from '../api'
 const props=defineProps({
   documentId:{type:Number,default:null},
   uploadProgress:{type:Number,default:null},
@@ -98,7 +98,7 @@ onUnmounted(()=>{
     :disabled="loading||busy" @click="continueVision">开始视觉解析</button>
    <button v-else-if="data?.can_continue_transcription" type="button" class="primary-button"
     :disabled="loading||busy" @click="continueTranscription">开始语音转写</button>
-   <button v-else-if="can('kb.write')&&data?.job&&failedStates.includes(data.job.status)" type="button" class="primary-button"
+   <button v-else-if="data?.can_maintain&&data?.job&&failedStates.includes(data.job.status)" type="button" class="primary-button"
     :disabled="loading||busy||data.job.attempts>=data.job.max_attempts" @click="retry">重试处理任务</button>
   </div>
   <p v-if="data?.can_continue_vision" class="help">使用已保存的原文件与所选 OCR 引擎识别文字；PDF 会逐页处理扫描页面并保留原页码。使用视觉模型时会发送到已配置的服务并产生调用费用。识别完成后自动建立索引。</p>

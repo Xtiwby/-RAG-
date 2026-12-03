@@ -95,7 +95,8 @@ def grant_level(user,kb,explicit_only=False):
     return kb['grant_access'] or ('read' if kb['visibility']=='public' and not explicit_only else None)
 
 def check_kb(user,kb_id,write=False,allow_inactive=False,explicit_only=False):
-    require(user,'kb.write' if write else 'kb.read')
+    # Per-library write grants authorize maintenance even for the teacher role.
+    require(user,'kb.read')
     kb=s.one("""SELECT k.status,k.visibility,g.access grant_access FROM knowledge_bases k
                 LEFT JOIN kb_grants g ON g.kb_id=k.id AND g.user_id=?
                 WHERE k.id=? AND k.status<>'deleted'""",(user['id'],kb_id))
@@ -105,7 +106,16 @@ def check_kb(user,kb_id,write=False,allow_inactive=False,explicit_only=False):
     if not access or (write and access!='write'):
         raise HTTPException(403,'无此知识库的'+('维护' if write else '读取')+'授权')
     if not allow_inactive and kb['status']!='active':
-        raise HTTPException(409,'知识库已停用或归档，不能用于新问答、上传或生成任务')
+        raise HTTPException(409,'知识库已归档，不能用于新问答、上传或生成任务')
+
+def can_maintain_kb(user,kb_id):
+    try:
+        check_kb(user,kb_id,True)
+        return True
+    except HTTPException as error:
+        if error.status_code not in (403,404,409):
+            raise
+        return False
 
 def accessible_ids(user,include_inactive=False,explicit_only=False):
     require(user,'kb.read')
@@ -202,7 +212,7 @@ class KnowledgeBody(BaseModel):
     visibility: Literal['private','team','public'] = 'private'
 
 class KnowledgeUpdate(KnowledgeBody):
-    status: Literal['active','disabled','archived'] = 'active'
+    status: Literal['active','archived'] = 'active'
 
 class SearchBody(BaseModel):
     query: str = Field(min_length=1,max_length=4000)
@@ -453,7 +463,7 @@ def put_grants(uid:int,body:GrantsBody,user=Depends(current_user)):
 @app.get('/api/knowledge-bases')
 def knowledge_bases(include_inactive:bool=False,user=Depends(current_user)):
     if include_inactive and not user['system_admin']:
-        raise HTTPException(403,'仅系统管理员可管理停用和归档知识库')
+        raise HTTPException(403,'仅系统管理员可管理归档知识库')
     ids=accessible_ids(user,include_inactive=include_inactive)
     if not ids:
         return []
@@ -464,6 +474,7 @@ def knowledge_bases(include_inactive:bool=False,user=Depends(current_user)):
         WHERE k.id IN ({marks}) GROUP BY k.id,g.access''',[user['id'],*ids])
     for row in rows:
         row['access']=grant_level(user,row)
+        row['can_maintain']=row['status']=='active' and row['access']=='write'
         del row['grant_access']
     return [row for row in rows if row['access']]
 
@@ -510,16 +521,20 @@ def update_team_members(kid:int,body:TeamMembersBody,user=Depends(require_team_a
 
 @app.patch('/api/knowledge-bases/{kid}')
 def update_kb(kid:int,body:KnowledgeUpdate,user=Depends(current_user)):
-    if not user['system_admin']:
-        raise HTTPException(403,'仅系统管理员可编辑、停用或归档知识库')
     old=s.one("SELECT * FROM knowledge_bases WHERE id=? AND status<>'deleted'",(kid,))
     if not old:
         raise HTTPException(404,'知识库不存在')
+    if not user['system_admin']:
+        check_kb(user,kid,True)
+        if body.status!=old['status']:
+            raise HTTPException(403,'仅系统管理员可归档或重新启用知识库')
+        if body.visibility!=old['visibility']:
+            raise HTTPException(403,'仅系统管理员可修改知识库可见范围')
     if not body.name.strip():
         raise HTTPException(422,'知识库名称不能为空')
     s.execute('UPDATE knowledge_bases SET name=?,description=?,visibility=?,status=? WHERE id=?',
               (body.name.strip(),body.description,body.visibility,body.status,kid))
-    s.audit(user,'编辑知识库' if old['status']==body.status else {'active':'启用知识库','disabled':'停用知识库','archived':'归档知识库'}[body.status],
+    s.audit(user,'编辑知识库' if old['status']==body.status else {'active':'启用知识库','archived':'归档知识库'}[body.status],
             '知识库',f"状态 {old['status']} → {body.status}",object_id=kid)
     return s.one('SELECT * FROM knowledge_bases WHERE id=?',(kid,))
 
@@ -534,6 +549,8 @@ def create_kb(body:KnowledgeBody,user=Depends(current_user)):
 
 @app.delete('/api/knowledge-bases/{kid}')
 def delete_kb(kid:int,user=Depends(current_user)):
+    if not user['system_admin']:
+        raise HTTPException(403,'仅系统管理员可删除空知识库')
     check_kb(user,kid,True)
     if s.one('SELECT id FROM documents WHERE knowledge_base_id=? AND deleted=0',(kid,)):
         raise HTTPException(409,'请先移除知识库内文档')
@@ -547,7 +564,8 @@ def documents(knowledge_base_id:int|None=None,user=Depends(current_user)):
     if not ids:
         return []
     marks=','.join('?' for _ in ids)
-    return [safe_doc(r) for r in s.rows(f'''SELECT d.*,k.name knowledge_base_name FROM documents d
+    writable={kid for kid in ids if can_maintain_kb(user,kid)}
+    return [{**safe_doc(r),'can_maintain':r['knowledge_base_id'] in writable} for r in s.rows(f'''SELECT d.*,k.name knowledge_base_name FROM documents d
         JOIN knowledge_bases k ON k.id=d.knowledge_base_id WHERE d.deleted=0 AND d.knowledge_base_id IN ({marks}) ORDER BY d.id DESC''',ids)]
 
 @app.post('/api/documents',status_code=201)
@@ -654,6 +672,7 @@ async def upload(knowledge_base_id:int=Form(...),modality:Literal['text','image'
 @app.get('/api/documents/{did}')
 def document_detail(did:int,compact:bool=False,offset:int=0,limit:int=40,chunk_id:int|None=None,include_context:bool=False,user=Depends(current_user)):
     doc=document(user,did)
+    doc['can_maintain']=can_maintain_kb(user,doc['knowledge_base_id'])
     versions=s.rows('SELECT id,version,sha256,created_at,status FROM documents WHERE name=? AND knowledge_base_id=? AND deleted=0 ORDER BY id DESC',(doc['name'],doc['knowledge_base_id']))
     if not compact:
         chunks=s.rows('SELECT * FROM chunks WHERE document_id=? ORDER BY ordinal',(did,))
@@ -684,6 +703,7 @@ def document_detail(did:int,compact:bool=False,offset:int=0,limit:int=40,chunk_i
 def document_processing(did:int,user=Depends(current_user)):
     doc=document(user,did)
     state=ingestion.details(doc)
+    state['can_maintain']=can_maintain_kb(user,doc['knowledge_base_id'])
     state['can_continue_vision']=False
     state['can_continue_transcription']=False
     if safe_doc(doc)['has_original'] and (

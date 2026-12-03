@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[2]
 DOCS = ROOT / 'docs'
 NS = {'w': 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'}
 OUTPUT = DOCS / '02_需求与追踪'
-source = next((OUTPUT / '需求规格说明书').glob('*需求规格说明书_V1.1.docx'))
+source = next(p for p in (OUTPUT / '需求规格说明书').glob('*需求规格说明书_V1.6.docx') if not p.name.startswith('~$'))
 root = ET.fromstring(ZipFile(source).read('word/document.xml'))
 requirements = {}
 for row in root.findall('.//w:tbl/w:tr', NS):
@@ -18,7 +18,7 @@ for row in root.findall('.//w:tbl/w:tr', NS):
         requirements[cells[0]] = cells[1:]
 
 # ID | detailed-design sections | implementation | test mapping | evidence | status | gap
-data = '''FR-KB-01|5.4、8.3|main.py；KnowledgeView.vue|ACL-008；test_api.py::test_kb_admin_edit_disable_archive_and_historical_scope|E1|已实现/已有验证|检索参数配置的逐字段验收仍应随变更维护
+data = '''FR-KB-01|5.4、8.3|main.py；KnowledgeView.vue|ACL-008；test_api.py::test_kb_admin_edit_archive_and_historical_scope|E1|已实现/已有验证|检索参数由系统配置统一管理，不属于 FR-KB-01；可维护可编辑信息，只读不可修改
 FR-KB-02|5.2、5.3|data_sources.py；DataSourcesView.vue|test_data_sources.py；test_data_source_config.py|E1|部分实现|已有五类部署配置快照导入；连接测试和同步策略管理未形成完整验收
 FR-KB-03|5.2、5.4|ingestion.py、jobs.py；DocumentsView.vue|RAG-PARSE-017；test_api.py::test_document_stage_events_failure_retry_and_atomic_index|E1、E2|已实现/已有验证|单worker范围；多worker租约不在已验范围
 FR-KB-04|4.6、5.5|rag.py、object_storage.py；DocumentView.vue|RAG-PARSE-001/018；test_api.py::test_original_versions_chunks_search_and_archive|E1、E2|已实现/已有验证|历史保留与生产清理策略需另定

@@ -114,7 +114,7 @@
 | ACL-005 | 同上 | P0 | team 库成员读写 | 成员管理 | 仅 admin 可管理；reader 读、writer 写；移除后 403 | 已自动化 `test_api.py::test_team_library_members_control_access` |
 | ACL-006 | 同上 | P0 | 委托授权助理 | 修改他人授权 | 不能扩大本人范围；public 不扩大 | 已自动化 `test_api.py::test_public_read_access_does_not_expand_delegated_grants` |
 | ACL-007 | 同上 | P0 | 本人密码/重置 | 改密/重置 | 旧会话失效；临时密码可登录；不能停用唯一管理员 409 | 已自动化 `test_api.py::test_profile_password_and_reset` |
-| ACL-008 | 同上 | P0 | 知识库编辑/停用/归档 | 各状态检索/上传/会话 | 非 admin 403；停用后 409；历史会话导出 200 | 已自动化 `test_api.py::test_kb_admin_edit_disable_archive_and_historical_scope` |
+| ACL-008 | 同上 | P0 | 知识库编辑/归档/重新启用 | 各状态检索/上传/会话 | 只读编辑 403；可维护编辑 200；归档仍限管理员；归档后 409；重新启用后可用；停用状态请求 422；历史会话导出 200 | 已自动化 `test_api.py::test_kb_admin_edit_archive_and_historical_scope` |
 | ACL-009 | 审计 | P0 | 合成审计 | 组合过滤/分页/时间非法 | total 正确；分页正确；非法时间 422；密码不入日志 | 已自动化 `test_api.py::test_audit_composite_filters_pagination_time_and_sensitive_redaction` |
 | ACL-010 | 审计 | P0 | 导出 CSV/JSON | 注入防护/权限/超限 | BOM；`'=SUM`；`no-store`；非授权 403；超限 422 | 已自动化 `test_api.py::test_audit_export_filters_all_pages_csv_safety_and_permissions` |
 | ACL-011 | 审计 | P1 | PostgreSQL 模式 | 导出 | 当前 `instr/julianday` 不兼容，预期失败（记录为待处理） | **待补** `test_pg_sqlite_parity.py::test_audit_export_postgres_incompatible`（`skipif` 非 PG） |
@@ -133,3 +133,4 @@
 | DS-004 | `permissions.json`（本轮新增） | 权限矩阵 | 参数化用例 `test_acl_matrix.py` |
 
 > 说明：`RAG-PARSE-008/013/015/016`、`QA-013/016`、`RPT-011~015`、`ACL-011/015` 为本轮**待补自动化**，对应新文件见第 4 节；其余为已自动化，直接运行现有 `test_*.py`。
+| ACL-013 | 知识库成员授权 | P0 | 教师/普通用户可维护与只读 | 依次设置只读、可维护、只读并检查编辑、上传、移除及跨库访问 | 可维护可编辑上传移除；只读请求403；跨库403；可见范围修改/团队管理/归档/删除空库仍限管理员 | 已自动化 `test_api.py::test_library_maintenance_grant_controls_metadata_and_documents` |

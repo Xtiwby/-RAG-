@@ -209,6 +209,8 @@ def migrate():
         CREATE TABLE IF NOT EXISTS report_releases(id INTEGER PRIMARY KEY,report_id INTEGER NOT NULL REFERENCES report_tasks(id),
           version INTEGER NOT NULL,snapshot TEXT NOT NULL,created_at TEXT NOT NULL,user_id INTEGER NOT NULL,UNIQUE(report_id,version));
         ''')
+        # Retired knowledge-base status stays unavailable until explicitly enabled.
+        c.execute("UPDATE knowledge_bases SET status='archived' WHERE status='disabled'")
         for table, additions in {
             'users': {'failed_login_attempts':'INTEGER NOT NULL DEFAULT 0','locked_until':'TEXT'},
             'report_templates': {'blueprint': "TEXT NOT NULL DEFAULT '{}'",'import_id':'INTEGER','parent_id':'INTEGER','structure':"TEXT NOT NULL DEFAULT '{}'",'field_mappings':"TEXT NOT NULL DEFAULT '[]'",'knowledge_base_ids':"TEXT NOT NULL DEFAULT '[]'",'lifecycle':"TEXT NOT NULL DEFAULT 'published'",'family_id':'INTEGER'},

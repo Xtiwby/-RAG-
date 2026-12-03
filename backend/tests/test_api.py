@@ -209,6 +209,45 @@ def test_team_library_members_control_access(admin):
     assert other in visible and kid not in visible
 
 
+@pytest.mark.parametrize('role_id',[2,3],ids=['member','teacher'])
+def test_library_maintenance_grant_controls_metadata_and_documents(admin,role_id):
+    user,headers=create_member(admin)
+    client.patch(f"/api/users/{user['id']}",headers=admin,
+                 json={'name':user['name'],'role_id':role_id,'status':'active'})
+    headers=login(user['username'],'test123456')
+    kid=client.post('/api/knowledge-bases',headers=admin,json={'name':'授权维护测试','visibility':'team'}).json()['id']
+    other=kb(admin,'其他私有库')
+    grant_path=f"/api/users/{user['id']}/grants"
+    body={'name':'成员编辑后的名称','description':'成员编辑说明','visibility':'team','status':'active'}
+    original=upload(admin,kid)
+    for access in ('read','write','read'):
+        assert client.put(grant_path,headers=admin,json={'grants':[{'knowledge_base_id':kid,'access':access}]}).status_code==200
+        writable=access=='write'
+        library=next(row for row in client.get('/api/knowledge-bases',headers=headers).json() if row['id']==kid)
+        assert library['can_maintain']==writable
+        assert client.get(f"/api/documents/{original['id']}",headers=headers).json()['can_maintain']==writable
+        assert client.get(f"/api/documents/{original['id']}/processing",headers=headers).json()['can_maintain']==writable
+        docs=client.get('/api/documents',headers=headers).json()
+        assert next(row for row in docs if row['id']==original['id'])['can_maintain']==writable
+        assert client.patch(f'/api/knowledge-bases/{kid}',headers=headers,json=body).status_code==(200 if writable else 403)
+        assert client.patch(f'/api/knowledge-bases/{kid}',headers=headers,json={**body,'visibility':'public'}).status_code==403
+        assert store.one('SELECT visibility FROM knowledge_bases WHERE id=?',(kid,))['visibility']=='team'
+        response=client.post('/api/documents',headers=headers,data={'knowledge_base_id':kid},
+                             files={'file':('成员上传.txt',b'maintenance permission check')})
+        assert response.status_code==(201 if writable else 403)
+        if writable:
+            uploaded=finish_upload(headers,response.json())
+            assert client.delete(f"/api/documents/{uploaded['id']}",headers=headers).status_code==200
+        else:
+            assert client.delete(f"/api/documents/{original['id']}",headers=headers).status_code==403
+        assert client.patch(f'/api/knowledge-bases/{kid}',headers=headers,json={**body,'status':'archived'}).status_code==403
+        assert client.get(f'/api/knowledge-bases/{kid}/members',headers=headers).status_code==403
+        assert client.delete(f'/api/knowledge-bases/{kid}',headers=headers).status_code==403
+        assert client.patch(f'/api/knowledge-bases/{other}',headers=headers,json=body).status_code==403
+        assert client.post('/api/documents',headers=headers,data={'knowledge_base_id':other},
+                           files={'file':('越权.txt',b'no')}).status_code==403
+
+
 def test_public_read_access_does_not_expand_delegated_grants(admin):
     role=client.post('/api/roles',headers=admin,json={'name':'授权助理','permissions':['kb.read','roles.manage']}).json()
     delegate,_=create_member(admin)
@@ -647,28 +686,37 @@ def test_model_probe_telemetry_and_storage_are_measured(admin,monkeypatch):
     assert 'KIMI_API_KEY' not in json.dumps(runtime)
 
 
-def test_kb_admin_edit_disable_archive_and_historical_scope(admin,monkeypatch):
+def test_legacy_disabled_kb_migrates_to_archive(admin):
+    kid=kb(admin)
+    store.execute("UPDATE knowledge_bases SET status='disabled' WHERE id=?",(kid,))
+    store.migrate()
+    store.migrate()
+    assert store.one('SELECT status FROM knowledge_bases WHERE id=?',(kid,))['status']=='archived'
+
+
+def test_kb_admin_edit_archive_and_historical_scope(admin,monkeypatch):
     monkeypatch.setattr(rag,'llm_stream',fake_model)
     kid=kb(admin);doc=upload(admin,kid)
     user,headers=create_member(admin)
     client.put(f"/api/users/{user['id']}/grants",headers=admin,json={'grants':[{'knowledge_base_id':kid,'access':'write'}]})
     stream=events(client.post('/api/qa/stream',headers=headers,json={'query':'混合检索','knowledge_base_ids':[kid]}))
     cid=stream[0]['conversation_id']
-    body={'name':'编辑后的知识库','description':'新说明','visibility':'team','status':'active'}
-    assert client.patch(f'/api/knowledge-bases/{kid}',headers=headers,json=body).status_code==403
+    body={'name':'编辑后的知识库','description':'新说明','visibility':'private','status':'active'}
+    assert client.patch(f'/api/knowledge-bases/{kid}',headers=headers,json=body).status_code==200
+    assert client.patch(f'/api/knowledge-bases/{kid}',headers=headers,json={**body,'status':'archived'}).status_code==403
     assert client.get('/api/knowledge-bases?include_inactive=true',headers=headers).status_code==403
     assert client.patch(f'/api/knowledge-bases/{kid}',headers=admin,json=body).json()['description']=='新说明'
-    for state in ('disabled','archived'):
-        assert client.patch(f'/api/knowledge-bases/{kid}',headers=admin,json={**body,'status':state}).status_code==200
-        assert kid not in [k['id'] for k in client.get('/api/knowledge-bases',headers=headers).json()]
-        assert kid in [k['id'] for k in client.get('/api/knowledge-bases?include_inactive=true',headers=admin).json()]
-        assert client.post('/api/conversations',headers=headers,json={'knowledge_base_ids':[kid]}).status_code==409
-        assert client.post('/api/qa/stream',headers=headers,json={'query':'混合检索','knowledge_base_ids':[kid]}).status_code==409
-        assert client.post('/api/search',headers=headers,json={'query':'混合检索','knowledge_base_ids':[kid]}).status_code==409
-        assert client.post('/api/documents',headers=headers,data={'knowledge_base_id':kid},files={'file':('x.txt',b'no')}).status_code==409
-        assert client.get(f"/api/documents/{doc['id']}",headers=headers).status_code==200
-        assert client.get(f'/api/conversations/{cid}/export',headers=headers).status_code==200
-        assert cid in [item['id'] for item in client.get('/api/conversations',headers=headers).json()]
+    assert client.patch(f'/api/knowledge-bases/{kid}',headers=admin,json={**body,'status':'disabled'}).status_code==422
+    assert client.patch(f'/api/knowledge-bases/{kid}',headers=admin,json={**body,'status':'archived'}).status_code==200
+    assert kid not in [k['id'] for k in client.get('/api/knowledge-bases',headers=headers).json()]
+    assert kid in [k['id'] for k in client.get('/api/knowledge-bases?include_inactive=true',headers=admin).json()]
+    assert client.post('/api/conversations',headers=headers,json={'knowledge_base_ids':[kid]}).status_code==409
+    assert client.post('/api/qa/stream',headers=headers,json={'query':'混合检索','knowledge_base_ids':[kid]}).status_code==409
+    assert client.post('/api/search',headers=headers,json={'query':'混合检索','knowledge_base_ids':[kid]}).status_code==409
+    assert client.post('/api/documents',headers=headers,data={'knowledge_base_id':kid},files={'file':('x.txt',b'no')}).status_code==409
+    assert client.get(f"/api/documents/{doc['id']}",headers=headers).status_code==200
+    assert client.get(f'/api/conversations/{cid}/export',headers=headers).status_code==200
+    assert cid in [item['id'] for item in client.get('/api/conversations',headers=headers).json()]
     assert client.patch(f'/api/knowledge-bases/{kid}',headers=admin,json=body).status_code==200
     assert kid in [k['id'] for k in client.get('/api/knowledge-bases',headers=headers).json()]
     log=client.get('/api/audits',headers=admin,params={'action':'归档知识库','object_id':kid}).json()
