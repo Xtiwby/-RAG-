@@ -6,8 +6,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[1]
-DATASET=ROOT/'test-data/web-2026-10-31'
-OUT=ROOT/'test-results/remaining-2026-11-19'
+DATASET=ROOT/'docs/06_测试资源/test-data/web-2026-10-31'
+OUT=ROOT/'docs/05_测试与验收/test-results/remaining-2026-11-19'
 
 
 def run(client,headers):

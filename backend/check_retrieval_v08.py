@@ -8,10 +8,10 @@ from pathlib import Path
 import check_web_live as helper
 
 ROOT=Path(__file__).resolve().parents[1]
-OLD=ROOT/'test-results/web-live-2026-11-01'
-OUT=ROOT/'test-results/retrieval-v08-2026-11-01'
+OLD=ROOT/'docs/05_测试与验收/test-results/web-live-2026-11-01'
+OUT=ROOT/'docs/05_测试与验收/test-results/retrieval-v08-2026-11-01'
 OUT.mkdir(parents=True,exist_ok=True)
-DATASET=ROOT/'test-data/web-2026-10-31'
+DATASET=ROOT/'docs/06_测试资源/test-data/web-2026-10-31'
 state=json.loads((OLD/'setup.json').read_text(encoding='utf-8'))
 cases=[json.loads(x) for x in (DATASET/'labels/qa.jsonl').read_text(encoding='utf-8').splitlines()]
 reverse={did:sid for sid,did in state['documents'].items()}

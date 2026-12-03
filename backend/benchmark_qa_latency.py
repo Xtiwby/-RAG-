@@ -235,7 +235,7 @@ def run(args, directory):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--backend-dir', type=Path, default=ROOT)
-    parser.add_argument('--corpus', type=Path, default=ROOT.parent / 'test-data/quality-v010-synthetic/corpus')
+    parser.add_argument('--corpus', type=Path, default=ROOT.parent / 'docs/06_测试资源/test-data/quality-v010-synthetic/corpus')
     parser.add_argument('--model-dir', type=Path, help='Use offline BGE and reranker weights instead of TF-IDF')
     parser.add_argument('--device', choices=['cpu', 'cuda', 'auto'], default='auto')
     parser.add_argument('--repeats', type=int, default=5)

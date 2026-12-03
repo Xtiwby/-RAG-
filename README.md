@@ -50,7 +50,7 @@
 
 ### 模板库与报告生成
 
-- 支持“严格事实证据”和“基于证据综合生成”两种模式。前者逐句核验，后者将RAG资料交给Kimi归纳撰写，保留引用并交由人工审阅。详见[报告生成模式说明](docs/report-generation-modes.md)。
+- 支持“严格事实证据”和“基于证据综合生成”两种模式。前者逐句核验，后者将RAG资料交给Kimi归纳撰写，保留引用并交由人工审阅。详见[报告生成模式说明](docs/04_技术说明/report-generation-modes.md)。
 
 - 上传 DOCX 模板并解析标题层级、固定文本、占位符和表格结构。
 - 支持人工校正字段映射，保存不可变模板版本。
@@ -116,11 +116,11 @@ flowchart LR
 
 | 工作台 | 知识问答 |
 | --- | --- |
-| ![工作台](screenshots-ui-v010/01-dashboard.jpg) | ![知识问答](screenshots-ui-v010/04-chat-rag.jpg) |
+| ![工作台](docs/06_测试资源/screenshots-ui-v010/01-dashboard.jpg) | ![知识问答](docs/06_测试资源/screenshots-ui-v010/04-chat-rag.jpg) |
 
 | 报告编辑 | 运行状态 |
 | --- | --- |
-| ![报告编辑](screenshots-ui-v010/06-report-editor.jpg) | ![运行状态](screenshots-ui-v010/11-operations.jpg) |
+| ![报告编辑](docs/06_测试资源/screenshots-ui-v010/06-report-editor.jpg) | ![运行状态](docs/06_测试资源/screenshots-ui-v010/11-operations.jpg) |
 
 ## 目录结构
 
@@ -151,9 +151,10 @@ flowchart LR
 │  ├─ rebuild_search_index.py    历史片段索引回填
 │  └─ verify_postgres_migration.py
 ├─ frontend/                     Vue 3 管理端
-├─ docs/                         项目文档和升级说明
-├─ examples/                     功能验收样例
-├─ screenshots-ui-v010/          新版界面截图
+├─ docs/                         项目文档、测试材料和功能验收样例
+│  ├─ 05_测试与验收/test-results/  历史测试结果与评测记录
+│  ├─ 06_测试资源/                界面截图、测试数据和自动化测试样本
+│  └─ 09_示例资料/                功能验收样例
 ├─ compose.yaml                  PostgreSQL 与 MinIO 本地开发环境
 ├─ start-backend.cmd
 ├─ start-worker.cmd
@@ -285,7 +286,7 @@ Kimi 默认使用 `RAG_CHAT_NETWORK_MODE=direct` 直连，不读取进程继承�
 .\.venv\Scripts\python.exe init_object_store.py
 ```
 
-全新 PostgreSQL 数据库会在后端启动时创建表、pgvector 扩展及索引。若需要从旧 SQLite 数据迁移，请严格按照[存储与工作进程升级指南](docs/storage-upgrade.md)操作，不要跳过预检查和迁移验证。
+全新 PostgreSQL 数据库会在后端启动时创建表、pgvector 扩展及索引。若需要从旧 SQLite 数据迁移，请严格按照[存储与工作进程升级指南](docs/04_技术说明/storage-upgrade.md)操作，不要跳过预检查和迁移验证。
 
 ### 5. 启动系统
 
@@ -361,7 +362,7 @@ PostgreSQL 使用进程内连接池，事务结束后归还连接。S3 原件在
 6. 执行逐表、索引和向量完整性验证。
 7. 切换 `.env` 后启动 API 与独立 worker。
 
-完整命令见[存储与工作进程升级指南](docs/storage-upgrade.md)。迁移脚本不会自动删除旧数据库和旧原件。
+完整命令见[存储与工作进程升级指南](docs/04_技术说明/storage-upgrade.md)。迁移脚本不会自动删除旧数据库和旧原件。
 
 ## 测试
 
@@ -389,9 +390,9 @@ pnpm build
 
 真实模型、MinIO 和 PostgreSQL 联调可能产生模型费用或写入测试记录，应在隔离知识库或测试环境中执行。
 
-扫描 PDF OCR、离线转写、真实 PostgreSQL/MinIO、本地 BGE 检索及当前生成模型的最新修复、实机结果和复现方法，见[遗留问题修复与实机验收](docs/testing/remaining-2026-11-19.md)。该记录分别报告来源召回、生成答案复核与不同规模的性能，包含适用范围。
+扫描 PDF OCR、离线转写、真实 PostgreSQL/MinIO、本地 BGE 检索及当前生成模型的最新修复、实机结果和复现方法，见[遗留问题修复与实机验收](docs/05_测试与验收/测试报告与结果/remaining-2026-11-19.md)。该记录分别报告来源召回、生成答案复核与不同规模的性能，包含适用范围。
 
-五数据集端到端知识问答评测见[`test-results/qa-five-datasets-2026-11-16`](test-results/qa-five-datasets-2026-11-16)：功能人工通过率95.45%，完整响应P50为6.76秒，P95为16.64秒。P50达到8秒目标，P95仍高于15秒目标；报告保留了失败题、人工改判原因和模型调用开销，未将检索召回率冒充问答准确率。
+五数据集端到端知识问答评测见[`test-results/qa-five-datasets-2026-11-16`](docs/05_测试与验收/test-results/qa-five-datasets-2026-11-16)：功能人工通过率95.45%，完整响应P50为6.76秒，P95为16.64秒。P50达到8秒目标，P95仍高于15秒目标；报告保留了失败题、人工改判原因和模型调用开销，未将检索召回率冒充问答准确率。
 
 ## 安全说明
 
@@ -414,27 +415,30 @@ pnpm build
 
 ## 项目文档
 
-- [软件项目计划](docs/基于RAG的知识库管理系统_软件项目计划_V1.0.docx)
-- [软件需求规格说明书 V1.3](docs/基于RAG的知识库管理系统_软件需求规格说明书_V1.3.docx)
-- [软件系统设计文档 V1.4](docs/基于RAG的知识库管理系统_软件系统设计文档_V1.4.docx)
-- [软件详细设计文档 V1.4](docs/基于RAG的知识库管理系统_软件详细设计文档_V1.4.docx)
-- [需求 功能 问答对确认矩阵](docs/需求功能问答对确认矩阵_V1.0.md)
-- [需求与设计文档迭代差距分析](docs/需求与设计文档迭代差距分析_V1.0.md)
-- [小组文档迭代与模块分工](docs/小组文档迭代与模块分工_V1.0.md)
-- [本周更新说明](docs/weekly/本周更新说明_20261127.md)
-- [下一阶段功能优化计划](docs/weekly/下一阶段功能优化计划_20261202.md)
-- [四日迭代发布计划与验收记录](docs/weekly/四日迭代发布计划与验收记录_20261202.md)
-- [版本变更记录](CHANGELOG.md)
-- [本周需求追溯矩阵汇报 PPT](docs/presentations/知源RAG_本周项目汇报_20261127_需求追溯矩阵.pptx)
-- [182 条固定清单重测结果](docs/testing/legacy-182-rerun-20261125.xml)
-- [存储与工作进程升级指南](docs/storage-upgrade.md)
-- [多模态与数据源接入记录](docs/multimodal-datasource-v012.md)
-- [0.12.0 单元测试与回归报告](docs/testing/v0.12-test-report.md)
-- [五数据集知识问答功能与性能测试报告](test-results/qa-five-datasets-2026-11-16/知识问答模块五数据集功能与性能测试报告_V2.0.md)
-- [本地语义检索升级说明](docs/semantic-retrieval-v09.md)
-- [中英召回与报告分章检索记录](docs/retrieval-v08.md)
-- [第一轮质量改进记录](docs/quality-v010.md)
-- [界面与交互改版记录](docs/ui-redesign.md)
+完整分类与常用入口见[文档导航](docs/README.md)。
+
+- [软件项目计划](docs/01_项目管理/基于RAG的知识库管理系统_软件项目计划_V1.0.docx)
+- [软件需求规格说明书 V1.3](docs/02_需求与追踪/需求规格说明书/基于RAG的知识库管理系统_软件需求规格说明书_V1.3.docx)
+- [软件需求规格说明书 V1.4（11 月 27 日基线补录）](docs/02_需求与追踪/需求规格说明书/基于RAG的知识库管理系统_软件需求规格说明书_V1.4.docx)
+- [软件系统设计文档 V1.4](docs/03_系统设计/系统设计文档/基于RAG的知识库管理系统_软件系统设计文档_V1.4.docx)
+- [软件详细设计文档 V1.4](docs/03_系统设计/详细设计文档/基于RAG的知识库管理系统_软件详细设计文档_V1.4.docx)
+- [需求 功能 问答对确认矩阵](docs/02_需求与追踪/需求功能问答对确认矩阵_V1.0.md)
+- [需求与设计文档迭代差距分析](docs/02_需求与追踪/需求与设计文档迭代差距分析_V1.0.md)
+- [小组文档迭代与模块分工 V2.0](docs/01_项目管理/小组文档迭代与模块分工_V2.0.md)
+- [本周更新说明](docs/07_周报与汇报/周报/本周更新说明_20261127.md)
+- 下一阶段功能优化计划（当前工作区缺少该文件）
+- 四日迭代发布计划与验收记录（当前工作区缺少该文件）
+- 版本变更记录（当前工作区缺少该文件）
+- [本周需求追溯矩阵汇报 PPT](docs/07_周报与汇报/汇报PPT/知源RAG_本周项目汇报_20261127_需求追溯矩阵.pptx)
+- [182 条固定清单重测结果](docs/05_测试与验收/测试报告与结果/legacy-182-rerun-20261125.xml)
+- [存储与工作进程升级指南](docs/04_技术说明/storage-upgrade.md)
+- [多模态与数据源接入记录](docs/04_技术说明/multimodal-datasource-v012.md)
+- [0.12.0 单元测试与回归报告](docs/05_测试与验收/测试报告与结果/v0.12-test-report.md)
+- [五数据集知识问答功能与性能测试报告](docs/05_测试与验收/test-results/qa-five-datasets-2026-11-16/知识问答模块五数据集功能与性能测试报告_V2.0.md)
+- [本地语义检索升级说明](docs/04_技术说明/semantic-retrieval-v09.md)
+- [中英召回与报告分章检索记录](docs/04_技术说明/retrieval-v08.md)
+- [第一轮质量改进记录](docs/04_技术说明/quality-v010.md)
+- [界面与交互改版记录](docs/04_技术说明/ui-redesign.md)
 
 ## 版本摘要
 

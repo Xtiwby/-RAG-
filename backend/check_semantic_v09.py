@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[1]
-OUT=ROOT/'test-results/semantic-v09-2026-11-01'
+OUT=ROOT/'docs/05_测试与验收/test-results/semantic-v09-2026-11-01'
 LIVE=ROOT/'backend/data/rag_knowledge.db'
 
 def save(name,data):
@@ -47,10 +47,10 @@ async def run(args):
     assert len(dense[0])==1024 and similarities[0]==max(similarities) and scores[0]==max(scores)
     if args.smoke_only:
         save('models.json',local_models.status());return
-    dataset=ROOT/'test-data/web-2026-10-31'
+    dataset=ROOT/'docs/06_测试资源/test-data/web-2026-10-31'
     cases=[json.loads(x) for x in (dataset/'labels/qa.jsonl').read_text(encoding='utf-8').splitlines()]
     if args.report_only:cases=[]
-    setup=json.loads((ROOT/'test-results/web-live-2026-11-01/setup.json').read_text(encoding='utf-8'))
+    setup=json.loads((ROOT/'docs/05_测试与验收/test-results/web-live-2026-11-01/setup.json').read_text(encoding='utf-8'))
     reverse={did:sid for sid,did in setup['documents'].items()}
     scope=list(setup['knowledge_bases'].values())
     results=[]

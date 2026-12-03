@@ -5,7 +5,7 @@ import time
 from pathlib import Path
 import httpx
 
-OUT=Path(__file__).resolve().parents[1]/'test-results/remaining-2026-11-19'
+OUT=Path(__file__).resolve().parents[1]/'docs/05_测试与验收/test-results/remaining-2026-11-19'
 
 
 def main():

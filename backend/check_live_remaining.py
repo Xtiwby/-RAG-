@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[1]
-OUT=ROOT/'test-results/remaining-2026-11-19'
+OUT=ROOT/'docs/05_测试与验收/test-results/remaining-2026-11-19'
 
 
 def save(name,value):

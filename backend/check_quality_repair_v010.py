@@ -8,7 +8,7 @@ from contextlib import closing
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[1]
-OUT=ROOT/'test-results/quality-v010-2026-11-01'
+OUT=ROOT/'docs/05_测试与验收/test-results/quality-v010-2026-11-01'
 
 async def run():
     from dotenv import load_dotenv

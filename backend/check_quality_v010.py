@@ -9,7 +9,7 @@ from pathlib import Path
 import check_web_live as helper
 
 ROOT=Path(__file__).resolve().parents[1]
-OUT=ROOT/'test-results/quality-v010-2026-11-01'
+OUT=ROOT/'docs/05_测试与验收/test-results/quality-v010-2026-11-01'
 OUT.mkdir(parents=True,exist_ok=True)
 RUN='final'
 
@@ -28,9 +28,9 @@ def configure():
 
 def question(qid):
     # Labels stay in the scorer process. Only the original question enters QA.
-    cases=[json.loads(s) for s in (ROOT/'test-data/web-2026-10-31/labels/qa.jsonl').read_text(encoding='utf-8').splitlines()]
+    cases=[json.loads(s) for s in (ROOT/'docs/06_测试资源/test-data/web-2026-10-31/labels/qa.jsonl').read_text(encoding='utf-8').splitlines()]
     case=next(c for c in cases if c['id']==qid)
-    setup=json.loads((ROOT/'test-results/web-live-2026-11-01/setup.json').read_text(encoding='utf-8'))
+    setup=json.loads((ROOT/'docs/05_测试与验收/test-results/web-live-2026-11-01/setup.json').read_text(encoding='utf-8'))
     client=helper.client();events=[];started=time.perf_counter()
     try:
         with client.stream('POST','/api/qa/stream',json={'query':case['question'],

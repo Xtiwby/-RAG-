@@ -6,7 +6,7 @@ from pathlib import Path
 import check_web_live as helper
 
 ROOT=Path(__file__).resolve().parents[1]
-OUT=ROOT/'test-results/semantic-v09-2026-11-01'
+OUT=ROOT/'docs/05_测试与验收/test-results/semantic-v09-2026-11-01'
 
 def save(name,value):
     OUT.mkdir(parents=True,exist_ok=True)
@@ -41,7 +41,7 @@ def main():
         save('settings-after.json',saved)
         probes={target:helper.api(client,'POST','/api/operations/probe',json={'target':target}) for target in ('embedding','reranking')}
         save('live-probes.json',probes)
-        setup=json.loads((ROOT/'test-results/web-live-2026-11-01/setup.json').read_text(encoding='utf-8'))
+        setup=json.loads((ROOT/'docs/05_测试与验收/test-results/web-live-2026-11-01/setup.json').read_text(encoding='utf-8'))
         # Preserve the existing optional rewrite setting. Code-heavy Vue pages
         # can be classified as mixed-language and trigger a Kimi rewrite.
         source_id=setup['documents']['S06']

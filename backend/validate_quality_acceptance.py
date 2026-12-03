@@ -3,7 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 
-ROOT=Path(__file__).resolve().parents[1]/'test-data/quality-v010-synthetic'
+ROOT=Path(__file__).resolve().parents[1]/'docs/06_测试资源/test-data/quality-v010-synthetic'
 
 def validate():
     manifest=json.loads((ROOT/'manifest.json').read_text(encoding='utf-8'))

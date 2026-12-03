@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[1]
-OUT=ROOT/'test-results/remaining-2026-11-19'
+OUT=ROOT/'docs/05_测试与验收/test-results/remaining-2026-11-19'
 
 
 async def run():
@@ -19,9 +19,9 @@ async def run():
     settings.active.set(settings.defaults())
     records=json.loads((OUT/'real-retrieval-final.json').read_text(encoding='utf-8'))['results']
     selected={x['question_id']:x for x in records if x['mode']=='hybrid'}
-    cases=[json.loads(line) for line in (ROOT/'test-data/web-2026-10-31/labels/qa.jsonl').read_text(encoding='utf-8').splitlines() if line.strip()]
+    cases=[json.loads(line) for line in (ROOT/'docs/06_测试资源/test-data/web-2026-10-31/labels/qa.jsonl').read_text(encoding='utf-8').splitlines() if line.strip()]
     results=[]
-    source_names={p.name.split('_')[0]:p.name for p in (ROOT/'test-data/web-2026-10-31/corpus').iterdir() if p.is_file()}
+    source_names={p.name.split('_')[0]:p.name for p in (ROOT/'docs/06_测试资源/test-data/web-2026-10-31/corpus').iterdir() if p.is_file()}
     for case in cases:
         evidence=[{'name':source_names[chunk['source']],'section':f"片段 {chunk['ordinal']}",'page':None,'version':'public-test',
                    'text':chunk['text']} for chunk in selected[case['id']]['chunks']]

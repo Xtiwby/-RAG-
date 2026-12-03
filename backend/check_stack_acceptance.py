@@ -21,7 +21,7 @@ from urllib.parse import quote
 
 ROOT=Path(__file__).resolve().parent
 TOOLS=ROOT/'.integration-tools'
-OUT=ROOT.parent/'test-results/remaining-2026-11-19'
+OUT=ROOT.parent/'docs/05_测试与验收/test-results/remaining-2026-11-19'
 FLAGS={'creationflags':subprocess.CREATE_NO_WINDOW} if os.name=='nt' else {}
 
 

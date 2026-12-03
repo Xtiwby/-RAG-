@@ -1,4 +1,4 @@
-# Install CUDA-enabled PyTorch separately for NVIDIA GPUs; see docs/semantic-retrieval-v09.md.
+# Install CUDA-enabled PyTorch separately for NVIDIA GPUs; see docs/04_技术说明/semantic-retrieval-v09.md.
 torch>=2.6,<3
 transformers>=4.51,<5
 huggingface_hub[cli]>=0.34,<1

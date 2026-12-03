@@ -10,8 +10,8 @@ from pathlib import Path
 import httpx
 
 ROOT = Path(__file__).resolve().parents[1]
-DATASET = ROOT / 'test-data/web-2026-10-31'
-OUT = ROOT / 'test-results/web-live-2026-11-01'
+DATASET = ROOT / 'docs/06_测试资源/test-data/web-2026-10-31'
+OUT = ROOT / 'docs/05_测试与验收/test-results/web-live-2026-11-01'
 OUT.mkdir(parents=True, exist_ok=True)
 
 def save(name, value):

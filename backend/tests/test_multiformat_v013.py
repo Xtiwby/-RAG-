@@ -8,13 +8,13 @@ from app import rag, ingestion, settings
 from pathlib import Path
 import pytest
 
-SAMPLE_ROOT = Path(__file__).resolve().parents[2] / 'tests' / 'data' / 'multiformat-2026-11' / 'corpus'
+SAMPLE_ROOT = Path(__file__).resolve().parents[2] / 'docs' / '06_测试资源' / 'tests' / 'data' / 'multiformat-2026-11' / 'corpus'
 
 def _sample(rel: str):
     """返回样本路径；不存在则 skip（方案 A：二进制样本未落盘）。"""
     path = SAMPLE_ROOT / rel
     if not path.is_file():
-        pytest.skip(f"样本未落盘：{rel}（见 tests/data/multiformat-2026-11/README.md 样本状态）")
+        pytest.skip(f"样本未落盘：{rel}（见 docs/06_测试资源/tests/data/multiformat-2026-11/README.md 样本状态）")
     return path.read_bytes()
 
 

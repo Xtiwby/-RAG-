@@ -35,7 +35,7 @@ def main():
         kid=next((k['id'] for k in kbs if k['name']=='功能验收样例'),None)
         if not kid:
             kid=require(client.post('/api/knowledge-bases',json={'name':'功能验收样例','description':'仅包含项目自带合成资料，用于验证真实 Kimi RAG 流程'}))['id']
-        path=Path(__file__).resolve().parents[1]/'examples'/'功能验收资料.md'
+        path=Path(__file__).resolve().parents[1]/'docs'/'09_示例资料'/'功能验收资料.md'
         content=path.read_bytes()
         doc=require(client.post('/api/documents',data={'knowledge_base_id':kid},files={'file':(path.name,content,'text/markdown')}),201)
         for _ in range(200):

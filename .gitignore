@@ -18,4 +18,6 @@ backend/.env.*
 !backend/.env.example
 .runtime-logs/
 backend/test-results/
+.document-five-modules/
+.table-style-fix/
 
