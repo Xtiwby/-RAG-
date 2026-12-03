@@ -20,4 +20,5 @@ backend/.env.*
 backend/test-results/
 .document-five-modules/
 .table-style-fix/
+~$*
 
