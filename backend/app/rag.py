@@ -529,7 +529,8 @@ async def _retrieve_once(query,kb_ids,mode=None,top_k=None,rerank=None,expand_qu
     query_vectors={}
     preplanned=None
     async def plan(items):
-        queries, meta = await retrieval_planner.expand(query, kb_ids, items)
+        queries, meta = await retrieval_planner.expand(
+            query, kb_ids, items, wait_for_result=wait_for_rewrite or mode=='keyword')
         if split_question and not any(route['group'].startswith('part-') for route in queries):
             parts = retrieval_planner.explicit_parts(query)
             if parts:
