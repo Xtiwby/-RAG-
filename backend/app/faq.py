@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import hashlib
+import csv
+import io
 import json
 import math
 import os
+import re
 import time
 from collections import defaultdict
 
@@ -13,6 +16,151 @@ from fastapi import HTTPException
 from . import rag
 from . import settings
 from . import store as s
+
+
+IMPORT_COLUMNS = {
+    'standard_question': {'标准问题', '问题', 'standard_question', 'question'},
+    'standard_answer': {'标准答案', '答案', 'standard_answer', 'answer'},
+    'variants': {'相似问法', '扩展问', 'variants', 'similar_questions'},
+    'keywords': {'关键词', 'keywords'},
+    'category': {'分类', 'category'},
+    'evidence_chunk_ids': {'证据片段id', '证据片段ID', '证据ID', 'evidence_chunk_ids', 'chunk_ids'},
+}
+
+
+def normalize_question(value):
+    """Normalize a question only for validation and duplicate detection."""
+    return re.sub(r'[\s\u3000]+', '', str(value or '')).casefold()
+
+
+def _split_import_values(value, *, numeric=False):
+    values = [item.strip() for item in re.split(r'[\n,，;；|]+', str(value or '')) if item.strip()]
+    if not numeric:
+        return values
+    result = []
+    for value in values:
+        try:
+            result.append(int(value))
+        except ValueError:
+            raise ValueError(f'证据片段 ID“{value}”不是整数') from None
+    return result
+
+
+def parse_import_file(filename, content):
+    """Read CSV/XLSX FAQ rows without changing persistent data."""
+    suffix = os.path.splitext(filename or '')[1].lower()
+    if suffix not in {'.csv', '.xlsx'}:
+        raise HTTPException(415, '仅支持 CSV 或 XLSX 问答对文件')
+    if not content:
+        raise HTTPException(422, '导入文件为空')
+    if len(content) > 2 * 1024 * 1024:
+        raise HTTPException(413, '导入文件不能超过 2 MB')
+    if suffix == '.csv':
+        try:
+            text = content.decode('utf-8-sig')
+        except UnicodeDecodeError:
+            try:
+                text = content.decode('gb18030')
+            except UnicodeDecodeError:
+                raise HTTPException(422, 'CSV 编码无法识别，请另存为 UTF-8') from None
+        source_rows = list(csv.DictReader(io.StringIO(text)))
+    else:
+        try:
+            from openpyxl import load_workbook
+            sheet = load_workbook(io.BytesIO(content), read_only=True, data_only=True).active
+            values = list(sheet.iter_rows(values_only=True))
+        except Exception as exc:
+            raise HTTPException(422, f'XLSX 文件无法读取：{exc}') from exc
+        if not values:
+            source_rows = []
+        else:
+            headers = [str(value or '').strip() for value in values[0]]
+            source_rows = [dict(zip(headers, row)) for row in values[1:]]
+    if len(source_rows) > 500:
+        raise HTTPException(422, '单次最多导入 500 条问答对')
+
+    alias = {name.casefold(): key for key, names in IMPORT_COLUMNS.items() for name in names}
+    rows = []
+    for index, raw in enumerate(source_rows, 2):
+        mapped = {}
+        for key, value in raw.items():
+            target = alias.get(str(key or '').strip().casefold())
+            if target:
+                mapped[target] = value
+        if not any(str(value or '').strip() for value in mapped.values()):
+            continue
+        errors = []
+        try:
+            evidence_ids = _split_import_values(mapped.get('evidence_chunk_ids'), numeric=True)
+        except ValueError as exc:
+            evidence_ids = []
+            errors.append(str(exc))
+        rows.append({
+            'row_number': index,
+            'data': {
+                'standard_question': str(mapped.get('standard_question') or '').strip(),
+                'standard_answer': str(mapped.get('standard_answer') or '').strip(),
+                'variants': _split_import_values(mapped.get('variants')),
+                'keywords': _split_import_values(mapped.get('keywords')),
+                'category': str(mapped.get('category') or '').strip(),
+                'evidence_chunk_ids': evidence_ids,
+            },
+            'errors': errors,
+        })
+    if not rows:
+        raise HTTPException(422, '文件中没有可导入的问答对数据')
+    return rows
+
+
+def validation_issues(data, *, exclude_family_id=None):
+    """Return stable, user-facing FAQ edit/import validation issues."""
+    issues = []
+    question = str(data.get('standard_question') or '').strip()
+    answer = str(data.get('standard_answer') or '').strip()
+    variants = [str(value).strip() for value in data.get('variants', []) if str(value).strip()]
+    keywords = [str(value).strip() for value in data.get('keywords', []) if str(value).strip()]
+    if len(question) < 2:
+        issues.append({'field': 'standard_question', 'message': '标准问题至少填写 2 个字符'})
+    if len(question) > 1000:
+        issues.append({'field': 'standard_question', 'message': '标准问题不能超过 1000 个字符'})
+    if not answer:
+        issues.append({'field': 'standard_answer', 'message': '标准答案不能为空'})
+    if len(answer) > 20000:
+        issues.append({'field': 'standard_answer', 'message': '标准答案不能超过 20000 个字符'})
+    if len(str(data.get('category') or '')) > 100:
+        issues.append({'field': 'category', 'message': '分类不能超过 100 个字符'})
+    if len(variants) > 50:
+        issues.append({'field': 'variants', 'message': '相似问法最多 50 条'})
+    if any(len(value) > 1000 for value in variants):
+        issues.append({'field': 'variants', 'message': '单条相似问法不能超过 1000 个字符'})
+    if len(keywords) > 50:
+        issues.append({'field': 'keywords', 'message': '关键词最多 50 个'})
+    if any(len(value) > 100 for value in keywords):
+        issues.append({'field': 'keywords', 'message': '单个关键词不能超过 100 个字符'})
+    normalized_variants = [normalize_question(value) for value in variants]
+    if normalize_question(question) in normalized_variants:
+        issues.append({'field': 'variants', 'message': '相似问法不能与标准问题相同'})
+    if len(normalized_variants) != len(set(normalized_variants)):
+        issues.append({'field': 'variants', 'message': '相似问法中存在重复项'})
+    folded_keywords = [value.casefold() for value in keywords]
+    if len(folded_keywords) != len(set(folded_keywords)):
+        issues.append({'field': 'keywords', 'message': '关键词中存在重复项'})
+    if question and data.get('knowledge_base_id'):
+        rows = s.rows('SELECT id,family_id,standard_question FROM faq_items WHERE knowledge_base_id=?',
+                      (data['knowledge_base_id'],))
+        duplicate = next((row for row in rows
+                          if (not exclude_family_id or row['family_id'] != exclude_family_id)
+                          and normalize_question(row['standard_question']) == normalize_question(question)), None)
+        if duplicate:
+            issues.append({'field': 'standard_question', 'message': '该知识库中已存在相同的标准问题'})
+    return issues
+
+
+def validate(data, *, exclude_family_id=None):
+    issues = validation_issues(data, exclude_family_id=exclude_family_id)
+    if issues:
+        raise HTTPException(422, detail={'message': '问答对内容未通过校验', 'issues': issues})
+    return data
 
 
 def _json(value, default):
@@ -80,29 +228,44 @@ def _replace_variants(connection, faq_id, variants):
                            [(faq_id, question, s.now()) for question in normalized])
 
 
+def _insert(connection, data, user_id, now):
+    faq_id = connection.execute('''INSERT INTO faq_items(
+        family_id,parent_id,knowledge_base_id,standard_question,standard_answer,keywords,category,
+        evidence_refs,status,version,created_by,created_at,updated_at) VALUES(NULL,NULL,?,?,?,?,?,?,?,1,?,?,?)''',
+        (data['knowledge_base_id'], data['standard_question'].strip(), data['standard_answer'].strip(),
+         json.dumps(data.get('keywords', []), ensure_ascii=False), data.get('category', '').strip(),
+         json.dumps(data.get('evidence_refs', []), ensure_ascii=False), 'draft', user_id, now, now)).lastrowid
+    connection.execute('UPDATE faq_items SET family_id=? WHERE id=?', (faq_id, faq_id))
+    _replace_variants(connection, faq_id, data.get('variants', []))
+    return faq_id
+
+
 def create(data, user_id):
+    validate(data)
     now = s.now()
     with s.connect() as connection:
-        faq_id = connection.execute('''INSERT INTO faq_items(
-            family_id,parent_id,knowledge_base_id,standard_question,standard_answer,keywords,category,
-            evidence_refs,status,version,created_by,created_at,updated_at) VALUES(NULL,NULL,?,?,?,?,?,?,?,1,?,?,?)''',
-            (data['knowledge_base_id'], data['standard_question'].strip(), data['standard_answer'].strip(),
-             json.dumps(data.get('keywords', []), ensure_ascii=False), data.get('category', '').strip(),
-             json.dumps(data.get('evidence_refs', []), ensure_ascii=False), 'draft', user_id, now, now)).lastrowid
-        connection.execute('UPDATE faq_items SET family_id=? WHERE id=?', (faq_id, faq_id))
-        _replace_variants(connection, faq_id, data.get('variants', []))
+        faq_id = _insert(connection, data, user_id, now)
     return serialize(get(faq_id), include_metrics=True)
+
+
+def create_many(items, user_id):
+    """Atomically create validated draft FAQs."""
+    now = s.now()
+    ids = []
+    with s.connect() as connection:
+        for data in items:
+            ids.append(_insert(connection, data, user_id, now))
+    return [serialize(get(faq_id), include_metrics=True) for faq_id in ids]
 
 
 def update(faq_id, data):
     row = get(faq_id)
     if row['status'] == 'published':
         raise HTTPException(409, '已发布版本不可直接修改，请先创建新版本')
-    if row['status'] == 'archived':
-        raise HTTPException(409, '已归档版本不可修改')
     expected = data.get('expected_updated_at')
     if expected and expected != row['updated_at']:
         raise HTTPException(409, '该问答对已被其他人修改，请刷新后重试')
+    validate(data, exclude_family_id=row['family_id'])
     now = s.now()
     with s.connect() as connection:
         connection.execute('''UPDATE faq_items SET knowledge_base_id=?,standard_question=?,standard_answer=?,

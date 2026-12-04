@@ -31,13 +31,36 @@ from . import settings,jobs,telemetry,blueprints,report_export,ingestion,groundi
 @asynccontextmanager
 async def lifespan(app):
     await jobs.start()
+    await rag.start_chat_client()
+    async def warmup_semantic_models():
+        config=settings.get()
+        if config.embedding.provider!='local':
+            return
+        try:
+            from . import local_models
+            await local_models.embed(config.embedding,['知识检索服务启动预热'])
+        except Exception as error:
+            # Health and model-status remain available so an administrator can
+            # see and fix the runtime without preventing the API from starting.
+            app.state.semantic_warmup_error=str(getattr(error,'detail',error))
+    warmup=asyncio.create_task(warmup_semantic_models())
+    async def warmup_chat_model():
+        try:
+            app.state.chat_warmup=await rag.prewarm_chat_client()
+        except Exception as error:
+            app.state.chat_warmup_error=str(error)
+    chat_warmup=asyncio.create_task(warmup_chat_model())
     try:
         yield
     finally:
+        for task in (warmup,chat_warmup):
+            if not task.done():task.cancel()
+        await asyncio.gather(warmup,chat_warmup,return_exceptions=True)
+        await rag.stop_chat_client()
         await jobs.stop()
         db_postgres.close_pools()
 
-app = FastAPI(title='知源 RAG API', version='0.13.0',lifespan=lifespan)
+app = FastAPI(title='知源 RAG API', version='1.4.0',lifespan=lifespan)
 app.add_middleware(CORSMiddleware,allow_origins=['http://localhost:5173','http://127.0.0.1:5173','http://localhost:4173','http://127.0.0.1:4173','http://127.0.0.1:4174'],allow_credentials=True,allow_methods=['*'],allow_headers=['*'])
 if os.getenv('RAG_WORKER_PROCESS')!='1':
     rag.backfill_legacy()
@@ -229,6 +252,9 @@ class ConversationBody(BaseModel):
     title: str = Field(default='新会话',min_length=1,max_length=100)
     knowledge_base_ids: list[int] = Field(default_factory=list,max_length=30)
 
+class ForkConversationBody(BaseModel):
+    title: str | None = Field(default=None,min_length=1,max_length=100)
+
 class TitleBody(BaseModel):
     title: str = Field(min_length=1,max_length=100)
 
@@ -284,11 +310,13 @@ def health():
 def model_status(user=Depends(current_user)):
     key=os.getenv('KIMI_API_KEY','').strip()
     config=settings.get()
+    from . import search_index
     return {'configured':bool(key and not key.startswith('replace-')), 'provider':'Kimi','model':config.chat.model,
             'embedding':{'api':'semantic-api','local':'local-bge-m3','tfidf':'local-tfidf'}[config.embedding.provider],
             'embedding_model':config.embedding.model,'retrieval':config.retrieval.model_dump(),
             'rerank':'local-cross-encoder' if config.reranking.provider=='local' else 'rank-aware-lexical',
-            'reranking_model':config.reranking.model if config.reranking.provider=='local' else None}
+            'reranking_model':config.reranking.model if config.reranking.provider=='local' else None,
+            'search_index':search_index.status()}
 
 @app.post('/api/auth/login')
 def login(body:Login):
@@ -840,6 +868,41 @@ def create_faq(body:FaqBody,user=Depends(current_user)):
     s.audit(user,'创建','问答对',body.standard_question,object_id=result['id'])
     return result
 
+@app.post('/api/faqs/import')
+async def import_faqs(knowledge_base_id:int=Form(...),commit:bool=Form(False),file:UploadFile=File(...),user=Depends(current_user)):
+    """Preflight a CSV/XLSX import and commit it only when every row is valid."""
+    require(user,'faq.manage')
+    check_kb(user,knowledge_base_id,True,allow_inactive=True)
+    content=await file.read(2*1024*1024+1)
+    parsed=faq.parse_import_file(file.filename or '',content)
+    seen={}
+    prepared=[]
+    for item in parsed:
+        data={**item['data'],'knowledge_base_id':knowledge_base_id}
+        normalized=faq.normalize_question(data['standard_question'])
+        if normalized and normalized in seen:
+            item['errors'].append(f'标准问题与第 {seen[normalized]} 行重复')
+        elif normalized:
+            seen[normalized]=item['row_number']
+        try:
+            data['evidence_refs']=faq.evidence_from_chunk_ids(data.pop('evidence_chunk_ids'),knowledge_base_id)
+            item['errors'].extend(issue['message'] for issue in faq.validation_issues(data))
+        except HTTPException as exc:
+            detail=exc.detail
+            item['errors'].append(detail if isinstance(detail,str) else detail.get('message','内容校验失败'))
+        item['data']={key:value for key,value in data.items() if key not in {'evidence_refs','knowledge_base_id'}}
+        item['evidence_count']=len(data.get('evidence_refs',[]))
+        prepared.append(data)
+    valid=not any(item['errors'] for item in parsed)
+    created=[]
+    if commit:
+        if not valid:
+            return {'valid':False,'committed':False,'total':len(parsed),'rows':parsed,'created':[]}
+        created=faq.create_many(prepared,user['id'])
+        s.audit(user,'批量导入','问答对',f'{file.filename}:{len(created)}条')
+    return {'valid':valid,'committed':bool(commit and valid),'total':len(parsed),'rows':parsed,
+            'created':[{'id':item['id'],'standard_question':item['standard_question']} for item in created]}
+
 @app.get('/api/faqs/{fid}')
 def get_faq(fid:int,user=Depends(current_user)):
     require(user,'qa.use')
@@ -904,6 +967,20 @@ def create_conversation(body:ConversationBody,user=Depends(current_user)):
     cid=s.execute('INSERT INTO conversations(user_id,title,knowledge_base_ids,created_at,updated_at) VALUES(?,?,?,?,?)',
                   (user['id'],body.title,json.dumps(ids),s.now(),s.now()))
     return conversation(user,cid)
+
+@app.post('/api/conversations/{cid}/fork',status_code=201)
+def fork_conversation(cid:int,body:ForkConversationBody,user=Depends(current_user)):
+    source=conversation(user,cid)
+    title=body.title or f'{source["title"]}（续）'
+    created=s.now()
+    with s.connect() as c:
+        new_id=c.execute('INSERT INTO conversations(user_id,title,knowledge_base_ids,created_at,updated_at) VALUES(?,?,?,?,?)',
+                         (user['id'],title,source['knowledge_base_ids'],created,created)).lastrowid
+        c.execute('''INSERT INTO messages(conversation_id,role,content,citations,status,feedback,created_at,verification,retrieval,coverage)
+                     SELECT ?,role,content,citations,status,NULL,created_at,verification,retrieval,coverage
+                     FROM messages WHERE conversation_id=? AND status='complete' ORDER BY id''',(new_id,cid))
+    s.audit(user,'继承历史新建','会话',f'来源会话#{cid}',object_id=new_id)
+    return get_conversation(new_id,user)
 
 @app.get('/api/conversations/{cid}')
 def get_conversation(cid:int,user=Depends(current_user)):
@@ -1011,8 +1088,8 @@ async def prepare_question(body,user):
         last=s.one("SELECT retrieval FROM messages WHERE conversation_id=? AND role='assistant' ORDER BY id DESC LIMIT 1",(body.conversation_id,))
         if last:
             last_retrieval=json.loads(last['retrieval'])
-        prior=s.rows("SELECT role,content FROM messages WHERE conversation_id=? AND status='complete' ORDER BY id DESC LIMIT 8",(body.conversation_id,))
-        history=list(reversed(prior))
+        prior=s.rows("SELECT role,content FROM messages WHERE conversation_id=? AND status='complete' ORDER BY id DESC LIMIT 6",(body.conversation_id,))
+        history=[{'role':item['role'],'content':item['content'][:1200]} for item in reversed(prior)]
     else:
         ids=selected_ids(user,body.knowledge_base_ids,body.knowledge_base_id,True)
     retrieval_query=query
@@ -1036,7 +1113,10 @@ async def prepare_question(body,user):
     started = time.perf_counter()
     evidence,meta=await rag.retrieve(retrieval_query,ids,retrieval['mode'],body.top_k,retrieval['rerank'],
                                      split_question=bool(explicit_parts(query)))
+    retrieved_count=len(evidence)
+    evidence=evidence[:settings.get().chat.evidence_limit]
     meta={**meta,'mode':retrieval['mode'],'rerank_enabled':retrieval['rerank'],
+          'retrieved_evidence_count':retrieved_count,'generation_evidence_count':len(evidence),
           'source':'document-rag','faq':{'route':faq_result['route'],'results':[
               {'id':item['id'],'version':item['version'],'score':item['score']} for item in faq_result.get('results',[])[:3]],
               **({'error':faq_result['error']} if faq_result.get('error') else {})},

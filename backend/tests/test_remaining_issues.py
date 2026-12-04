@@ -28,6 +28,23 @@ def test_bounded_generation_explicitly_disables_supported_reasoning(monkeypatch,
     assert body['max_tokens']==1400 and body['stream_options']['include_usage']
 
 
+def test_k3_uses_low_reasoning_and_native_structured_output(monkeypatch):
+    from app import settings
+    monkeypatch.setattr(rag,'llm_config',lambda:('test','https://api.moonshot.cn/v1','kimi-k3.1-pro-highspeed'))
+    token=settings.active.set(settings.RuntimeSettings(chat=settings.ChatSettings(
+        model='kimi-k3.1-pro-highspeed',reasoning_effort='low')))
+    try:
+        schema={'type':'object','properties':{'answer':{'type':'string'}},'required':['answer']}
+        messages=[{'role':'user','content':json.dumps({'answer_schema':schema})}]
+        body=rag.payload(messages,stream=True,max_tokens=900)
+    finally:
+        settings.active.reset(token)
+    assert body['reasoning_effort']=='low'
+    assert body['max_completion_tokens']==900 and 'max_tokens' not in body
+    assert body['response_format']['type']=='json_schema'
+    assert body['response_format']['json_schema']['schema']==schema
+
+
 def scanned_pdf(mixed=False,blank=False):
     stream=io.BytesIO(); doc=canvas.Canvas(stream)
     if mixed:
@@ -167,7 +184,7 @@ def test_bilingual_rerank_uses_passage_language_without_losing_acl(admin,configu
     chinese=upload(admin,kid,name='chinese.txt',text='控制器使用被动散热和陶瓷外壳排出多余热量，维护之前必须先断电。')
     save_config(admin,lambda cfg:cfg['reranking'].update(provider='local'))
     query='控制器如何散热'
-    async def plan(*args):
+    async def plan(*args,**kwargs):
         return ([{'query':query,'group':'question','weight':1.,'language':'original'},
                  {'query':'How is the controller cooled?','group':'question','weight':1.,'language':'en'}],{})
     calls=[]
@@ -308,7 +325,7 @@ def test_compound_rerank_reserves_direct_evidence_for_each_part(admin,configured
     upload(admin,kid,name='Beta.txt',text='Beta 使用说明和限制值概览，未提供具体参数。\n\nBeta 的限制值为42次，操作需要遵守此上限。')
     save_config(admin,lambda cfg:cfg['reranking'].update(provider='local'))
     question='比较Alpha供电方式与Beta限制值'
-    async def plan(*args):
+    async def plan(*args,**kwargs):
         return ([{'query':question,'group':'question','weight':1.,'language':'original'},
                  {'query':'Alpha 供电方式','group':'part-1','weight':.8,'language':'original'},
                  {'query':'Beta 限制值','group':'part-2','weight':.8,'language':'original'}],{})

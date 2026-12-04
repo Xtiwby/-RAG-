@@ -348,6 +348,14 @@ def test_rag_stream_history_citations_export_feedback_and_refusal(admin,monkeypa
     assert more[-1]['type']=='done'
     assert retrieval_calls[-1]==(rag.preprocess(body['query'])+' '+rag.preprocess(follow_up['query']),[kid],'keyword',False)
     assert len(client.get(f'/api/conversations/{cid}',headers=admin).json()['messages'])==4
+    forked=client.post(f'/api/conversations/{cid}/fork',headers=admin,json={})
+    assert forked.status_code==201
+    inherited=forked.json()
+    assert inherited['id']!=cid and inherited['title']=='新名字（续）'
+    assert inherited['knowledge_base_ids']==[kid]
+    assert [m['content'] for m in inherited['messages']]==[
+        m['content'] for m in client.get(f'/api/conversations/{cid}',headers=admin).json()['messages']
+    ]
     independent={'query':'量子纠缠通信协议如何配置？','conversation_id':cid}
     separate=events(client.post('/api/qa/stream',headers=admin,json=independent))
     assert separate[-1]['type']=='done'
@@ -369,6 +377,7 @@ def test_rag_stream_history_citations_export_feedback_and_refusal(admin,monkeypa
     assert retrieval_calls[-1][1:]==([empty],'keyword',False)
     assert client.post('/api/qa/stream',headers=admin,json={'query':'混合检索'}).status_code==422
     another,other=create_member(admin)
+    assert client.post(f'/api/conversations/{cid}/fork',headers=other,json={}).status_code==404
     assert client.get(f'/api/conversations/{cid}',headers=other).status_code==404
     assert client.get(f'/api/conversations/{cid}/export',headers=other).status_code==404
     assert client.delete(f'/api/conversations/{cid}',headers=admin).status_code==200
