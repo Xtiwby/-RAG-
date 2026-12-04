@@ -14,6 +14,17 @@ def clear_plans():
     yield
     retrieval_planner._cache.clear()
 
+
+def test_retrieval_performance_defaults(monkeypatch):
+    from app import search_index
+    monkeypatch.delenv('RAG_QUERY_REWRITE_WAIT_SECONDS',raising=False)
+    monkeypatch.delenv('RAG_SEARCH_CANDIDATE_MIN',raising=False)
+    monkeypatch.delenv('RAG_SEARCH_CANDIDATE_MULTIPLIER',raising=False)
+    monkeypatch.delenv('RAG_HNSW_EF_SEARCH',raising=False)
+    assert retrieval_planner.rewrite_wait_seconds()==.2
+    assert search_index.candidate_limit(6)==120
+    assert search_index.hnsw_ef_search()==96
+
 def test_search_keeps_previous_ready_version_until_replacement_is_ready(admin):
     kid = kb(admin)
     original = upload(admin, kid, name='manual.txt', text='混合检索采用关键词和向量排名融合。')
@@ -145,14 +156,14 @@ def test_qa_splits_explicit_topics_without_paying_for_query_rewrite(admin, confi
     assert len(model_calls) == 1 and 'evidence_json' in model_calls[0]
 
 
-def test_rewrite_timeout_falls_back_without_disabling_gates(admin,configured,monkeypatch):
+def test_slow_rewrite_continues_in_background_without_disabling_gates(admin,configured,monkeypatch):
     enable(admin);save_config(admin,lambda cfg:cfg['retrieval'].update(query_rewrite_timeout_seconds=2))
     kid=kb(admin);upload(admin,kid,text='The Orion technical manual describes a calibrated measurement system using a ceramic controller and passive thermal cooling for the sensor enclosure during normal operation.')
     async def blocked(messages,max_tokens=None):
         await asyncio.sleep(4);yield '{}'
     monkeypatch.setattr(rag,'llm_stream',blocked)
     response=client.post('/api/search',headers=admin,json={'query':'不存在的中文量子水稻','knowledge_base_ids':[kid]}).json()
-    assert response['pipeline']['query_expansion']['status']=='degraded'
+    assert response['pipeline']['query_expansion']['status']=='background'
     assert response['results']==[]
 
 @pytest.mark.parametrize('path',['/api/search','/api/qa/stream'])

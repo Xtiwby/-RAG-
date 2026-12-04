@@ -61,6 +61,58 @@ def test_dense_cross_language_without_llm_rewrite(admin,configured,monkeypatch,m
     assert data['results'][0]['rerank_score']==.98
 
 
+def test_local_bge_first_skips_kimi_rewrite_when_evidence_exists(admin,configured,monkeypatch):
+    kid=kb(admin)
+    wanted=upload(admin,kid,name='manual.txt',text='Check the engine oil only after parking on level ground and waiting several minutes.')
+    enable(admin,monkeypatch)
+    save_config(admin,lambda cfg:cfg['retrieval'].update(cross_language=True))
+    async def embed(cfg,texts):
+        return [[1.,0.] if 'engine oil' in t or '机油' in t else [0.,1.] for t in texts]
+    async def rerank(cfg,query,texts):
+        return [.99 if 'engine oil' in t else .01 for t in texts],{'device':'mock'}
+    async def forbidden(*args,**kwargs):
+        raise AssertionError('Evidence hit must not call Kimi query rewrite')
+        yield ''
+    monkeypatch.setattr(local_models,'embed',embed)
+    monkeypatch.setattr(local_models,'rerank',rerank)
+    monkeypatch.setattr(rag,'llm_stream',forbidden)
+    response=client.post('/api/search',headers=admin,json={
+        'query':'检查发动机机油前要做什么？','mode':'vector','knowledge_base_ids':[kid],
+    })
+    assert response.status_code==200,response.text
+    result=response.json()
+    assert result['results'][0]['document_id']==wanted['id']
+    assert result['pipeline']['query_expansion']['status']=='local-first'
+    assert result['pipeline']['query_expansion']['trigger']=='evidence-found'
+
+
+def test_local_bge_uses_kimi_rewrite_only_after_empty_first_pass(admin,configured,monkeypatch):
+    kid=kb(admin)
+    wanted=upload(admin,kid,name='manual.txt',text='The Zephyr controller uses a ceramic heat sink for passive cooling.')
+    enable(admin,monkeypatch)
+    save_config(admin,lambda cfg:cfg['retrieval'].update(cross_language=True))
+    async def embed(cfg,texts):
+        return [[1.,0.] if 'Zephyr' in t or 'ceramic heat sink' in t else [0.,1.] for t in texts]
+    async def rerank(cfg,query,texts):
+        return [.98 for _ in texts],{'device':'mock'}
+    calls=[]
+    async def translator(messages,max_tokens=None):
+        calls.append(1)
+        yield '{"chinese":"风神控制器如何散热？","english":"How does the Zephyr controller dissipate heat?","subquestions":[]}'
+    monkeypatch.setattr(local_models,'embed',embed)
+    monkeypatch.setattr(local_models,'rerank',rerank)
+    monkeypatch.setattr(rag,'llm_stream',translator)
+    response=client.post('/api/search',headers=admin,json={
+        'query':'风神控制器如何散热？','mode':'vector','knowledge_base_ids':[kid],
+    })
+    assert response.status_code==200,response.text
+    result=response.json()
+    assert result['results'][0]['document_id']==wanted['id']
+    assert result['pipeline']['query_expansion']['trigger']=='no-evidence'
+    assert result['pipeline']['query_expansion']['status']=='expanded'
+    assert calls==[1]
+
+
 def test_neural_scores_actually_reverse_lexical_order_and_disable_works(admin,configured,monkeypatch):
     kid=kb(admin)
     weak=upload(admin,kid,name='weak.txt',text='电池寿命 电池寿命 电池寿命。这份宣传材料未提供测试方法。')

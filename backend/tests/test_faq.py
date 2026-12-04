@@ -1,4 +1,8 @@
 """FAQ knowledge base lifecycle, ACL, routing and chat integration tests."""
+import io
+
+from openpyxl import Workbook
+
 from test_api import application_lifespan, admin, client, create_member, events, kb, response_text, upload
 from app import rag, store
 
@@ -150,3 +154,73 @@ def test_faq_delete_removes_entire_version_family_and_related_data(admin):
                      (item['id'], version['id']))['n'] == 0
     assert store.one('SELECT COUNT(*) n FROM faq_feedback WHERE faq_id IN (?,?)',
                      (item['id'], version['id']))['n'] == 0
+
+
+def test_faq_csv_import_preflight_is_atomic_and_detects_duplicate_rows(admin):
+    kid = kb(admin, 'FAQ 批量导入')
+    doc = upload(admin, kid, name='批量导入证据.md', text='# 保养\n\n制动液应按车辆说明书规定周期检查。')
+    chunk_id = doc['chunks'][0]['id']
+    invalid = ('标准问题,标准答案,相似问法,关键词,分类,证据片段ID\n'
+               f'制动液何时检查？,按车辆说明书规定周期检查。,多久检查制动液,制动液|周期,保养,{chunk_id}\n'
+               f'制动液何时检查？,重复问题不应导入。,另一问法,制动液,保养,{chunk_id}\n')
+    preview = client.post('/api/faqs/import', headers=admin,
+                          data={'knowledge_base_id': kid, 'commit': 'false'},
+                          files={'file': ('faqs.csv', invalid.encode('utf-8-sig'), 'text/csv')})
+    assert preview.status_code == 200, preview.text
+    assert preview.json()['valid'] is False
+    assert '重复' in ''.join(preview.json()['rows'][1]['errors'])
+
+    rejected = client.post('/api/faqs/import', headers=admin,
+                           data={'knowledge_base_id': kid, 'commit': 'true'},
+                           files={'file': ('faqs.csv', invalid.encode('utf-8-sig'), 'text/csv')})
+    assert rejected.status_code == 200 and rejected.json()['committed'] is False
+    assert store.one('SELECT COUNT(*) n FROM faq_items WHERE knowledge_base_id=?', (kid,))['n'] == 0
+
+    valid = ('标准问题,标准答案,相似问法,关键词,分类,证据片段ID\n'
+             f'制动液何时检查？,按车辆说明书规定周期检查。,多久检查制动液,制动液|周期,保养,{chunk_id}\n'
+             f'轮胎何时检查？,应在冷车状态下检查。,什么时候测胎压,轮胎|冷车,保养,{chunk_id}\n')
+    committed = client.post('/api/faqs/import', headers=admin,
+                            data={'knowledge_base_id': kid, 'commit': 'true'},
+                            files={'file': ('faqs.csv', valid.encode('utf-8-sig'), 'text/csv')})
+    assert committed.status_code == 200, committed.text
+    assert committed.json()['committed'] is True and len(committed.json()['created']) == 2
+    assert store.one('SELECT COUNT(*) n FROM faq_items WHERE knowledge_base_id=?', (kid,))['n'] == 2
+
+
+def test_faq_edit_validation_rejects_duplicate_question_and_stale_revision(admin):
+    kid = kb(admin, 'FAQ 编辑校验')
+    doc = upload(admin, kid, name='编辑校验证据.md', text='# 校验\n\n检查机油和轮胎。')
+    chunk_id = doc['chunks'][0]['id']
+    first = create_faq(admin, kid, chunk_id, '如何检查机油？')
+    second = create_faq(admin, kid, chunk_id, '如何检查轮胎？')
+    duplicate = client.patch(f"/api/faqs/{second['id']}", headers=admin, json={
+        'knowledge_base_id': kid, 'standard_question': ' 如何 检查机油？ ',
+        'standard_answer': '重复问题不应保存。', 'variants': [], 'keywords': [],
+        'evidence_chunk_ids': [chunk_id], 'expected_updated_at': second['updated_at'],
+    })
+    assert duplicate.status_code == 422
+    assert '已存在相同' in duplicate.text
+
+    stale = client.patch(f"/api/faqs/{first['id']}", headers=admin, json={
+        'knowledge_base_id': kid, 'standard_question': first['standard_question'],
+        'standard_answer': first['standard_answer'], 'variants': [], 'keywords': [],
+        'evidence_chunk_ids': [chunk_id], 'expected_updated_at': '2000-01-01T00:00:00',
+    })
+    assert stale.status_code == 409 and '其他人修改' in stale.text
+
+
+def test_faq_xlsx_import_preflight(admin):
+    kid = kb(admin, 'FAQ XLSX 导入')
+    doc = upload(admin, kid, name='XLSX证据.md', text='# 冷却液\n\n冷却液液位应在发动机冷却后检查。')
+    book = Workbook()
+    sheet = book.active
+    sheet.append(['标准问题', '标准答案', '相似问法', '关键词', '分类', '证据片段ID'])
+    sheet.append(['何时检查冷却液？', '发动机冷却后检查。', '冷却液什么时候看？', '冷却液|冷车', '保养', doc['chunks'][0]['id']])
+    content = io.BytesIO()
+    book.save(content)
+    response = client.post('/api/faqs/import', headers=admin,
+                           data={'knowledge_base_id': kid, 'commit': 'false'},
+                           files={'file': ('faqs.xlsx', content.getvalue(),
+                                           'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')})
+    assert response.status_code == 200, response.text
+    assert response.json()['valid'] is True and response.json()['total'] == 1

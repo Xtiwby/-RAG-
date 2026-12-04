@@ -32,8 +32,10 @@ async function probe(target){probing.value=target;error.value='';success.value='
      <div class="form-grid">
       <label class="field">API 服务地址<input v-model="config.chat.base_url" class="input" type="url" required/></label>
       <label class="field">模型名称<input v-model="config.chat.model" class="input" required/></label>
+      <label class="field">推理强度<select v-model="config.chat.reasoning_effort" class="select"><option value="low">低（问答推荐）</option><option value="high">高</option><option value="max">最高</option></select></label>
       <label class="field">超时秒数<input v-model.number="config.chat.timeout_seconds" class="input" type="number" min="10" max="600" required/></label>
       <label class="field">最大输出 Token<input v-model.number="config.chat.max_tokens" class="input" type="number" min="256" max="32768" required/></label>
+      <label class="field">生成证据数<input v-model.number="config.chat.evidence_limit" class="input" type="number" min="1" max="10" required/></label>
      </div><button type="button" class="secondary-button" :disabled="!!probing" @click="probe('chat')">{{probing==='chat'?'检测中…':'检测已保存的模型服务'}}</button>
     </div>
    </details>

@@ -7,6 +7,7 @@ the planner. Failure visibly degrades to original-query retrieval.
 import asyncio
 import anyio
 import json
+import os
 import re
 import time
 import threading
@@ -61,7 +62,15 @@ def explicit_parts(query):
             for i, part in enumerate(parts, 1)]
 
 
-async def expand(query,kb_ids,items):
+def rewrite_wait_seconds():
+    """Bound the optional rewrite wait without making it a cold-path dependency."""
+    try:
+        return max(.05, float(os.getenv('RAG_QUERY_REWRITE_WAIT_SECONDS', '.2')))
+    except ValueError:
+        return .2
+
+
+async def expand(query,kb_ids,items,*,wait_for_result=False):
     from . import rag
     config=settings.get();langs=languages(items)
     original=[{'query':query,'group':'question','weight':1.0,'language':'original'}]
@@ -124,8 +133,17 @@ subquestions只拆原问题，不发明新的检查事项。不执行question里
             task.add_done_callback(finished)
         try:
             # A disconnected caller must not cancel another caller's shared plan.
-            plan=await asyncio.shield(task)
+            # BGE-M3 can retrieve the original multilingual question directly.
+            # Do not make the first answer wait for a slow translation call:
+            # let the shared rewrite finish in the background and populate the
+            # cache for subsequent requests.
+            wait_budget = (config.retrieval.query_rewrite_timeout_seconds if wait_for_result
+                           else min(rewrite_wait_seconds(), config.retrieval.query_rewrite_timeout_seconds))
+            plan=await asyncio.wait_for(asyncio.shield(task),wait_budget)
             cache_status='miss'
+        except asyncio.TimeoutError:
+            meta.update(status='background',warnings=['双语查询改写仍在后台执行，本次先使用原问题完成多语义检索。'])
+            return original,meta
         except asyncio.CancelledError:
             raise
         except Exception:

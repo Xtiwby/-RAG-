@@ -8,7 +8,7 @@ import EvidenceText from '../components/EvidenceText.vue'
 import ChatCitationPanel from '../components/ChatCitationPanel.vue'
 import {embeddingLabel,retrievalModes} from '../retrieval'
 const question=ref(''),mode=ref('hybrid'),selected=ref([]),kbs=ref([]),sessions=ref([]),active=ref(null),messages=ref([])
-const loading=ref(false),opening=ref(false),error=ref(''),model=ref(null),rerank=ref(true),scroll=ref(null),showSettings=ref(false)
+const opening=ref(false),error=ref(''),model=ref(null),rerank=ref(true),scroll=ref(null),showSettings=ref(false)
 const citationPreview=ref(null)
 const chatSplit=ref(null)
 const citationWidth=ref(36)
@@ -18,8 +18,15 @@ const resizingCitation=ref(false)
 const exporting=ref(false)
 const settingsDropdown=ref(null)
 const historyOpen=ref(false)
-let controller=null,citationTrigger=null
+let citationTrigger=null,pollTimer=null
+const viewKey=ref(0),runVersion=ref(0),runs=new Map()
+const currentRun=computed(()=>{
+  runVersion.value
+  return [...runs.values()].find(run=>run.viewKey===viewKey.value||(active.value&&run.conversationId===active.value))
+})
+const loading=computed(()=>!!currentRun.value||messages.value.findLast(message=>message.role==='assistant')?.status==='streaming')
 const busy=computed(()=>loading.value||opening.value)
+const activeSession=computed(()=>sessions.value.find(s=>s.id===active.value))
 const chatTitle=computed(()=>sessions.value.find(s=>s.id===active.value)?.title||messages.value[0]?.content.slice(0,40)||'新对话')
 const modeLabel=computed(()=>retrievalModes.find(item=>item.value===mode.value)?.label)
 const kbOptions=computed(()=>{
@@ -95,14 +102,15 @@ function resetRetrieval(){
   rerank.value=model.value?.retrieval.rerank??true
 }
 onMounted(async()=>{try{[kbs.value,sessions.value,model.value]=await Promise.all([api('/api/knowledge-bases'),api('/api/conversations'),api('/api/model-status')]);resetRetrieval()}catch(e){error.value=e.message}})
-onUnmounted(()=>controller?.abort())
+onUnmounted(()=>clearTimeout(pollTimer))
 async function refreshSessions(){sessions.value=await api('/api/conversations')}
 function scrollToBottom(){
   nextTick(()=>{if(scroll.value)scroll.value.scrollTop=scroll.value.scrollHeight})
 }
 function newChat(){
-  if(busy.value)return
+  if(opening.value)return
   closeCitation(false)
+  viewKey.value++
   active.value=null
   messages.value=[]
   selected.value=[]
@@ -111,12 +119,25 @@ function newChat(){
   showSettings.value=false
   resetRetrieval()
 }
+function pollConversation(cid){
+  clearTimeout(pollTimer)
+  if(messages.value.findLast(message=>message.role==='assistant')?.status!=='streaming')return
+  pollTimer=setTimeout(async()=>{
+    if(active.value!==cid)return
+    const data=await api(`/api/conversations/${cid}`)
+    if(active.value!==cid)return
+    messages.value=data.messages
+    scrollToBottom()
+    pollConversation(cid)
+  },1000)
+}
 async function open(item){
-  if(busy.value||active.value===item.id)return
+  if(opening.value||active.value===item.id)return
   opening.value=true
   try{
     const data=await api(`/api/conversations/${item.id}`)
     closeCitation(false)
+    viewKey.value++
     active.value=data.id
     selected.value=data.knowledge_base_ids
     messages.value=data.messages
@@ -127,11 +148,22 @@ async function open(item){
     error.value=''
     showSettings.value=false
     scrollToBottom()
+    pollConversation(data.id)
   }catch(e){error.value=e.message}
   finally{opening.value=false}
 }
 async function renameSession(item){const title=await requestText('重命名会话',item.title);if(title===null)return;try{await api(`/api/conversations/${item.id}`,{method:'PATCH',body:JSON.stringify({title})});await refreshSessions()}catch(e){error.value=e.message}}
-async function remove(item){if(busy.value||!await confirmAction(`删除会话“${item.title}”及其消息？此操作不可恢复。`,{title:'删除会话',danger:true,okText:'删除'})||busy.value)return;try{await api(`/api/conversations/${item.id}`,{method:'DELETE'});if(active.value===item.id)newChat();await refreshSessions()}catch(e){error.value=e.message}}
+async function forkSession(item){
+  if(opening.value)return
+  opening.value=true
+  try{
+    const created=await api(`/api/conversations/${item.id}/fork`,{method:'POST',body:'{}'})
+    await refreshSessions()
+    opening.value=false
+    await open(created)
+  }catch(e){error.value=e.message;opening.value=false}
+}
+async function remove(item){if(opening.value||!await confirmAction(`删除会话“${item.title}”及其消息？此操作不可恢复。`,{title:'删除会话',danger:true,okText:'删除'}))return;try{await api(`/api/conversations/${item.id}`,{method:'DELETE'});if(active.value===item.id)newChat();await refreshSessions()}catch(e){error.value=e.message}}
 async function feedback(msg,value){try{await api(`/api/messages/${msg.id}/feedback`,{method:'POST',body:JSON.stringify({feedback:value})});msg.feedback=value}catch(e){error.value=e.message}}
 async function exportChat(){
   if(exporting.value)return
@@ -144,45 +176,47 @@ async function ask(){
   const text=question.value.trim();if(!text||busy.value)return
   if(!canAsk.value){error.value=active.value?'会话包含不可检索的知识库，请新建对话':'请选择至少一个已授权知识库';return}
   showSettings.value=false
-  loading.value=true;error.value='';controller=new AbortController();let metaReceived=false,finished=false
+  error.value='';let metaReceived=false,finished=false
   const userMessage={role:'user',content:text,status:'complete'},assistant={role:'assistant',content:'',citations:[],status:'streaming'}
-  messages.value.push(userMessage,assistant);question.value='';scrollToBottom()
+  const run={viewKey:viewKey.value,conversationId:active.value,controller:new AbortController(),messages:messages.value}
+  runs.set(run.viewKey,run);runVersion.value++
+  run.messages.push(userMessage,assistant);question.value='';scrollToBottom()
   try{
     await streamApi('/api/qa/stream',{query:text,mode:mode.value,knowledge_base_ids:selected.value,conversation_id:active.value,rerank:rerank.value},(event)=>{
-      const msg=messages.value[messages.value.length-1]
       if(event.type==='meta'){
-        metaReceived=true;active.value=event.conversation_id;msg.id=event.message_id;msg.citations=event.citations
-        mode.value=event.pipeline?.mode??mode.value
-        rerank.value=event.pipeline?.rerank_enabled??rerank.value
+        metaReceived=true;run.conversationId=event.conversation_id;assistant.id=event.message_id;assistant.citations=event.citations
+        if(viewKey.value===run.viewKey){active.value=event.conversation_id;mode.value=event.pipeline?.mode??mode.value;rerank.value=event.pipeline?.rerank_enabled??rerank.value}
+        refreshSessions().catch(()=>{})
       }
+      const msg=active.value===run.conversationId?messages.value.find(item=>item.id===assistant.id)||assistant:assistant
       if(event.type==='token')msg.content+=event.content
       if(event.type==='stage')msg.stage=event.message
       if(event.type==='replace')msg.content=event.content
       if(event.type==='done'){msg.status='complete';finished=true}
       if(event.type==='error'){msg.status='error';msg.content=event.content||event.message}
-      scrollToBottom()
-    },controller.signal)
+      if(active.value===run.conversationId)scrollToBottom()
+    },run.controller.signal)
     if(!finished)throw new Error('连接在回答完成前中断，可继续提问')
   }catch(e){
-    error.value=e.name==='AbortError'?'生成已停止，已收到内容保留为中断记录':e.message
-    if(!metaReceived){messages.value.splice(-2);question.value=text}else if(messages.value.at(-1).status==='streaming')messages.value.at(-1).status='interrupted'
-  }finally{controller=null;await refreshSessions().catch(()=>{});loading.value=false}
+    if(viewKey.value===run.viewKey)error.value=e.name==='AbortError'?'生成已停止，已收到内容保留为中断记录':e.message
+    if(!metaReceived){run.messages.splice(-2);if(viewKey.value===run.viewKey)question.value=text}else if(assistant.status==='streaming')assistant.status='interrupted'
+  }finally{runs.delete(run.viewKey);runVersion.value++;await refreshSessions().catch(()=>{})}
 }
 </script>
 <template>
 <div class="card chat-workspace" :class="{'with-history':historyOpen}">
 <aside v-show="historyOpen" id="chat-history" class="chat-history" aria-label="历史会话">
-  <button class="new-chat" :disabled="busy" @click="newChat"><Plus :size="18"/>开启新对话</button>
+  <button class="new-chat" :disabled="opening" @click="newChat"><Plus :size="18"/>开启新对话</button>
   <div class="session-list">
     <p v-if="!sessions.length" class="muted history-empty">新对话会自动保存在这里</p>
     <section v-for="group in sessionGroups" :key="group.label" class="session-group">
       <h3>{{group.label}}</h3>
       <article v-for="item in group.items" :key="item.id" :class="{active:active===item.id}">
-        <button class="session-title" :disabled="busy" :aria-current="active===item.id?'true':undefined"
+        <button class="session-title" :disabled="opening" :aria-current="active===item.id?'true':undefined"
           :title="item.title" @click="open(item)">{{item.title}}</button>
         <ADropdown :trigger="['click']">
-          <button class="icon-button" :disabled="busy" :aria-label="'操作会话 '+item.title"><MoreHorizontal :size="16"/></button>
-          <template #overlay><AMenu><AMenuItem @click="renameSession(item)">重命名</AMenuItem><AMenuItem danger @click="remove(item)">删除</AMenuItem></AMenu></template>
+          <button class="icon-button" :disabled="opening" :aria-label="'操作会话 '+item.title"><MoreHorizontal :size="16"/></button>
+          <template #overlay><AMenu><AMenuItem @click="forkSession(item)">继承历史新建</AMenuItem><AMenuItem @click="renameSession(item)">重命名</AMenuItem><AMenuItem danger @click="remove(item)">删除</AMenuItem></AMenu></template>
         </ADropdown>
       </article>
     </section>
@@ -198,7 +232,8 @@ async function ask(){
     <h2 :title="chatTitle">{{chatTitle}}</h2>
   </div>
   <div class="toolbar">
-    <button v-if="!historyOpen" class="secondary-button" :disabled="busy" @click="newChat"><Plus :size="16"/>开启新对话</button>
+    <button v-if="!historyOpen" class="secondary-button" :disabled="opening" @click="newChat"><Plus :size="16"/>开启新对话</button>
+    <button v-if="activeSession" class="secondary-button" :disabled="opening" @click="forkSession(activeSession)"><Plus :size="16"/>继承历史新建</button>
     <button v-if="active" class="secondary-button" :disabled="busy||exporting" @click="exportChat">{{exporting?'正在生成 Word…':'导出 Word'}}</button>
   </div>
 </header>
@@ -248,7 +283,8 @@ async function ask(){
       :disabled="busy" @keydown.ctrl.enter.prevent="ask"/>
     <div class="composer-actions">
       <small>{{active&&!canAsk?'会话包含不可检索的知识库，请新建对话':'回答基于资料，重要结论请核对引用'}}</small>
-      <button v-if="loading&&controller" class="danger-button" @click="controller?.abort()">停止生成</button>
+      <button v-if="currentRun" class="danger-button" @click="currentRun.controller.abort()">停止生成</button>
+      <small v-else-if="loading">该会话正在后台生成，可切换到其他会话</small>
       <button v-else class="primary-button" :disabled="busy||!question.trim()||!canAsk" @click="ask"><Send :size="16"/>发送</button>
     </div>
   </div>

@@ -1,4 +1,5 @@
 """Indexed candidate retrieval for the optional PostgreSQL + pgvector deployment."""
+import asyncio
 import json
 import os
 import re
@@ -41,6 +42,23 @@ def complete():
     return s.one('SELECT COUNT(*) n FROM chunk_search')['n']==s.one('SELECT COUNT(*) n FROM chunks')['n']
 
 
+def status():
+    """Expose whether requests can use PostgreSQL FTS/HNSW instead of a full scan."""
+    if not enabled():
+        return {'enabled': False, 'complete': False, 'keyword_ready': False, 'vector_ready': False,
+                'chunks': 0, 'indexed_chunks': 0, 'missing_vectors': 0, 'path': 'application-scan'}
+    chunks = s.one('SELECT COUNT(*) n FROM chunks')['n']
+    indexed = s.one('SELECT COUNT(*) n FROM chunk_search')['n']
+    missing = s.one('SELECT COUNT(*) n FROM chunk_search WHERE embedding IS NULL')['n']
+    complete_index = chunks == indexed
+    local = settings.get().embedding.provider == 'local'
+    return {'enabled': True, 'complete': complete_index, 'keyword_ready': complete_index,
+            'vector_ready': complete_index and local and missing == 0, 'chunks': chunks,
+            'indexed_chunks': indexed, 'missing_vectors': missing,
+            'path': 'postgresql-fts-pgvector' if complete_index and local and missing == 0 else
+                    'postgresql-fts' if complete_index else 'application-scan'}
+
+
 def ready(mode):
     if not enabled() or not complete():
         return False
@@ -68,6 +86,23 @@ def language_samples(kb_ids):
     return samples
 
 
+def candidate_limit(top_k):
+    """Keep the ANN/FTS pool proportional to the requested evidence count."""
+    try:
+        minimum=max(40,int(os.getenv('RAG_SEARCH_CANDIDATE_MIN','80')))
+        multiplier=max(8,int(os.getenv('RAG_SEARCH_CANDIDATE_MULTIPLIER','20')))
+    except ValueError:
+        minimum,multiplier=80,20
+    return min(400,max(minimum,top_k*multiplier))
+
+
+def hnsw_ef_search():
+    try:
+        return min(400,max(40,int(os.getenv('RAG_HNSW_EF_SEARCH','96'))))
+    except ValueError:
+        return 96
+
+
 async def candidates(queries,kb_ids,mode,top_k):
     """Return indexed candidates already filtered by knowledge base and version."""
     if not ready(mode):
@@ -79,34 +114,50 @@ async def candidates(queries,kb_ids,mode,top_k):
         WHERE d.deleted=0 AND d.status='ready' AND x.knowledge_base_id IN ({marks})
         AND d.id=(SELECT MAX(d2.id) FROM documents d2 WHERE d2.name=d.name
           AND d2.knowledge_base_id=d.knowledge_base_id AND d2.deleted=0 AND d2.status='ready')'''
-    limit=max(200,top_k*40)
-    result=set()
+    limit=candidate_limit(top_k)
     query_vectors = await rag.local_query_embeddings(config, [variant['query'] for variant in queries]) if mode != 'keyword' else {}
-    for variant in queries:
-        if mode!='vector':
+
+    def lexical_candidates():
+        found_ids=set()
+        if mode=='vector':
+            return found_ids
+        for variant in queries:
             words=list(dict.fromkeys(rag.terms(variant['query'])))[:64]
             if words:
                 expression=' | '.join(words)
                 found=s.rows(f'''SELECT x.chunk_id {scope} AND x.search_vector @@ to_tsquery('simple',?)
                     ORDER BY ts_rank(x.search_vector,to_tsquery('simple',?)) DESC LIMIT ?''',
                     [*kb_ids,expression,expression,limit])
-                result.update(row['chunk_id'] for row in found)
-        for anchor in rag.query_anchors(variant['query']):
-            found=s.rows(f'''SELECT x.chunk_id {scope} AND x.search_vector @@ to_tsquery('simple',?)
-                ORDER BY x.chunk_id DESC LIMIT 40''', [*kb_ids,anchor])
-            result.update(row['chunk_id'] for row in found)
-        if mode!='keyword':
+                found_ids.update(row['chunk_id'] for row in found)
+            for anchor in rag.query_anchors(variant['query']):
+                found=s.rows(f'''SELECT x.chunk_id {scope} AND x.search_vector @@ to_tsquery('simple',?)
+                    ORDER BY x.chunk_id DESC LIMIT 40''', [*kb_ids,anchor])
+                found_ids.update(row['chunk_id'] for row in found)
+        return found_ids
+
+    def vector_candidates():
+        found_ids=set()
+        if mode=='keyword':
+            return found_ids
+        for variant in queries:
             vector=query_vectors[variant['query']]
             if len(vector)!=1024:
                 raise RuntimeError('pgvector 索引要求 BGE-M3 的 1024 维向量')
             with s.connect() as connection:
                 # Filtered HNSW queries may need to scan beyond the first ANN batch.
                 connection.execute('SET LOCAL hnsw.iterative_scan = strict_order')
-                connection.execute('SET LOCAL hnsw.ef_search = 200')
+                connection.execute(f'SET LOCAL hnsw.ef_search = {hnsw_ef_search()}')
                 found=connection.execute(f'''SELECT x.chunk_id {scope} AND x.embedding IS NOT NULL
                     ORDER BY x.embedding <=> CAST(? AS vector(1024)) LIMIT ?''',
                     [*kb_ids,json.dumps(vector),limit]).fetchall()
-            result.update(row['chunk_id'] for row in found)
+            found_ids.update(row['chunk_id'] for row in found)
+        return found_ids
+
+    # Keyword and vector index queries are independent. Running them together
+    # shortens hybrid retrieval without changing ranking or authorization.
+    lexical_ids,vector_ids=await asyncio.gather(
+        asyncio.to_thread(lexical_candidates),asyncio.to_thread(vector_candidates))
+    result=lexical_ids|vector_ids
     # Preserve adjacent original context used by citation inspection.
     selected=list(result)
     for start in range(0,len(selected),300):

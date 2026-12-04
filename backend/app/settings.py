@@ -12,9 +12,11 @@ class Strict(BaseModel):
 
 class ChatSettings(Strict):
     base_url: str = 'https://api.moonshot.cn/v1'
-    model: str = Field(default='kimi-k2.6',min_length=1,max_length=100)
+    model: str = Field(default='kimi-k3.1-pro-highspeed',min_length=1,max_length=100)
+    reasoning_effort: Literal['low','high','max'] = 'low'
     timeout_seconds: int = Field(default=120,ge=10,le=600)
     max_tokens: int = Field(default=4096,ge=256,le=32768)
+    evidence_limit: int = Field(default=3,ge=1,le=10)
 
     @field_validator('base_url')
     @classmethod
@@ -142,7 +144,9 @@ def defaults():
     if asr_provider not in {'local','api','disabled'}:
         asr_provider='api' if os.getenv('RAG_ASR_BASE_URL') and os.getenv('RAG_ASR_MODEL') else 'local'
     asr_model=os.getenv('RAG_ASR_MODEL','').strip() or ('small' if asr_provider=='local' else '')
-    return RuntimeSettings(chat=ChatSettings(base_url=os.getenv('KIMI_BASE_URL','https://api.moonshot.cn/v1'),model=os.getenv('KIMI_MODEL','kimi-k2.6')),
+    return RuntimeSettings(chat=ChatSettings(base_url=os.getenv('KIMI_BASE_URL','https://api.moonshot.cn/v1'),
+        model=os.getenv('KIMI_MODEL','kimi-k3.1-pro-highspeed'),
+        reasoning_effort=os.getenv('KIMI_REASONING_EFFORT','low')),
         embedding=EmbeddingSettings(provider='api' if os.getenv('EMBEDDING_BASE_URL') and os.getenv('EMBEDDING_MODEL') else 'tfidf',
           base_url=os.getenv('EMBEDDING_BASE_URL',''),model=os.getenv('EMBEDDING_MODEL','')),
         asr=AsrSettings(provider=asr_provider,base_url=os.getenv('RAG_ASR_BASE_URL',''),model=asr_model,
