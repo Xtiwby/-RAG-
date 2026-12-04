@@ -50,7 +50,7 @@ function toggleSettingsDropdown(field,open){
 }
 function showSources(msg,number){
   const used=new Set([...msg.content.matchAll(/\[(\d+)\]/g)].map(match=>Number(match[1])))
-  const sources=(msg.citations||[]).map((citation,index)=>({...citation,number:index+1})).filter(citation=>used.has(citation.number))
+  const sources=(msg.citations||[]).map((citation,index)=>({...citation,number:index+1,highlightQuotes:[...new Set((msg.verification||[]).filter(check=>check.status==='supported').flatMap(check=>(check.quotes||[]).filter(quote=>quote.reference===index+1).map(quote=>Number.isInteger(quote.char_start)&&Number.isInteger(quote.char_end)&&quote.char_start>=0&&quote.char_end>quote.char_start&&quote.char_end<=citation.text?.length?citation.text.slice(quote.char_start,quote.char_end):quote.quote)))]})).filter(citation=>used.has(citation.number))
   citationTrigger=document.activeElement
   citationPreview.value={sources,number:number??sources[0]?.number}
 }
@@ -273,6 +273,7 @@ async function ask(){
 }
 .chat-workspace.with-history {grid-template-columns:clamp(190px,18vw,248px) minmax(0,1fr)}
 .chat-split {display:grid;grid-template-columns:minmax(0,1fr);min-width:0;min-height:0}
+.chat-split:not(.with-citation) {grid-template-columns:minmax(0,1fr)}
 .chat-history {
   min-height:0;
   display:flex;
@@ -353,7 +354,7 @@ async function ask(){
 }
 .messages {
   width:100%;
-  max-width:900px;
+  max-width:1040px;
   margin:0 auto;
   padding:24px 22px 0;
   min-height:0;
@@ -368,8 +369,8 @@ async function ask(){
 .message-tools {display:flex;gap:8px;margin-top:10px}
 .message-tools button {border:0;background:none;color:var(--muted);font-size:12px;padding:4px}
 .message-tools .chosen {color:var(--primary);background:var(--primary-soft);border-radius:4px}
-.composer {width:100%;max-width:900px;margin:0 auto;padding:12px 22px 18px}
-.is-empty .composer {max-width:720px;margin-bottom:auto;padding-top:16px}
+.composer {width:100%;max-width:1040px;margin:0 auto;padding:12px 22px 18px}
+.is-empty .composer {max-width:860px;margin-bottom:auto;padding-top:16px}
 .chat-settings {display:flex;justify-content:center;margin-bottom:10px}
 .is-empty .chat-settings {margin-bottom:clamp(24px,4vh,44px)}
 .scope-button {

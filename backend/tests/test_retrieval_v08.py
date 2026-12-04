@@ -226,3 +226,57 @@ def test_imported_template_notes_focus_section_without_global_topic_bleed(monkey
     asyncio.run(report_retrieval.retrieve_section(1,{'title':'2 基准测试脚本与模型规模','block_id':'a'},
         template_structure=structure))
     assert 'benchmarking_script' in calls[0][0] and calls[0][1]['expand_queries'] is False
+
+
+@pytest.mark.parametrize('explicit_mode', [True, False])
+def test_keyword_with_local_embedding_still_translates_in_mixed_corpus(admin, configured, monkeypatch, explicit_mode):
+    enable(admin)
+    kid = kb(admin)
+    wanted = upload(admin,kid,name='LICENSE.txt',text=(
+        'Redistribution and use in source and binary forms, with or without '
+        'modification, are permitted provided that the following conditions are met.'))
+    upload(admin,kid,name='车辆手册.txt',text='修改设置之后仍然允许使用车辆系统，重新打开使用许可，代码显示在仪表盘。')
+    other = kb(admin)
+    hidden = upload(admin,other,name='hidden-license.txt',text=(
+        'Redistribution and use in source and binary forms, with or without modification, are permitted.'))
+    save_config(admin, lambda cfg: (cfg['embedding'].update(provider='local',model='BAAI/bge-m3'),
+                                   cfg['retrieval'].update(mode='keyword', rerank=False),
+                                   cfg['answer_quality'].update(enabled=False)))
+    chinese = '修改之后，是否仍然允许以源代码和二进制形式重新分发和使用？'
+    english = 'Is redistribution and use in source and binary forms permitted even after modification?'
+    calls = []
+    async def translator(messages, max_tokens=None):
+        data = json.loads(messages[-1]['content'])
+        if 'answer_schema' in data:
+            ref = next(e for e in data['evidence_json'] if e['document']=='LICENSE.txt')
+            yield json.dumps({'claims':[{'text':'修改后仍允许以源代码和二进制形式重新分发和使用，但须满足所列条件。',
+                              'references':[ref['reference']], 'quotes':[{'reference':ref['reference'],'quote':ref['text']}]}],
+                              'insufficient':False})
+            return
+        assert 'retrieval_queries_schema' in data
+        assert 'evidence_json' not in data
+        calls.append(data['question'])
+        yield json.dumps({'chinese':chinese,'english':english,'subquestions':[]})
+    monkeypatch.setattr(rag,'llm_stream',translator)
+    params = {'knowledge_base_ids':[kid], 'rerank':False}
+    if explicit_mode:
+        params['mode'] = 'keyword'
+    chinese_result = client.post('/api/search',headers=admin,json={**params,'query':chinese}).json()
+    english_result = client.post('/api/search',headers=admin,json={**params,'query':english}).json()
+    for result in (chinese_result, english_result):
+        assert wanted['id'] in {c['document_id'] for c in result['results']}
+        assert hidden['id'] not in {c['document_id'] for c in result['results']}
+        assert result['pipeline']['embedding'] == 'not-used'
+        assert result['pipeline']['query_expansion']['status'] == 'expanded'
+    assert rag.preprocess(chinese) in calls
+    repeated = client.post('/api/search',headers=admin,json={**params,'query':chinese}).json()
+    assert repeated['pipeline']['query_expansion']['cache'] == 'hit'
+    assert len(calls) == 2
+
+    from test_api import events, response_text
+    monkeypatch.setenv('RAG_QA_VERIFICATION_MODE','citation-first')
+    output = events(client.post('/api/qa/stream',headers=admin,json={**params,'query':chinese}))
+    assert '修改后仍允许' in response_text(output)
+    assert '证据不足' not in response_text(output)
+    checks = [c for e in output if e['type']=='verification' for c in e['checks']]
+    assert checks and all(c['status']=='supported' for c in checks)

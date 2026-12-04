@@ -2,17 +2,26 @@
 import { onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { getDocument, GlobalWorkerOptions, TextLayer } from 'pdfjs-dist'
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
-import { originalBlob, presentationPreviewFile } from '../api'
+import { originalBlob, presentationPreviewFile, spreadsheetPreviewFile, wordPreviewFile } from '../api'
 import { citationTextRanges } from '../pdf-citation'
+import { locateWordCitation } from '../word-citation.mjs'
+import { locateSpreadsheetCitation } from '../spreadsheet-citation.mjs'
 
 const props = defineProps({
   documentId: { type: Number, required: true },
   citation: { type: Object, required: true },
   presentation: Boolean,
+  spreadsheet: Boolean,
+  word: Boolean,
+  quotes: { type: Array, default: () => [] },
 })
 
 GlobalWorkerOptions.workerSrc = workerUrl
 const pdf = shallowRef(null)
+const pageNumber = ref(props.citation.page || 1)
+let spreadsheetMatch = null
+let wordMatches = new Map()
+const citationPage = ref(1)
 const viewer = ref(null)
 const sheet = ref(null)
 const width = ref(0)
@@ -33,7 +42,11 @@ onMounted(async () => {
   })
   observer.observe(viewer.value)
   try {
-    const url = props.presentation
+    const url = props.word
+      ? URL.createObjectURL(await wordPreviewFile(props.documentId, controller.signal))
+      : props.spreadsheet
+      ? URL.createObjectURL(await spreadsheetPreviewFile(props.documentId, controller.signal))
+      : props.presentation
       ? URL.createObjectURL(await presentationPreviewFile(props.documentId, controller.signal))
       : await originalBlob(props.documentId, controller.signal)
     if (controller.signal.aborted) {
@@ -50,7 +63,24 @@ onMounted(async () => {
     })
     const pdfDocument = await task.promise
     if (!controller.signal.aborted) {
-      if (props.citation.page > pdfDocument.numPages) {
+      if (props.spreadsheet || props.word) {
+        const pages = []
+        for (let number = 1; number <= pdfDocument.numPages; number++) {
+          if (controller.signal.aborted) return
+          const page = await pdfDocument.getPage(number)
+          const content = await page.getTextContent()
+          pages.push(content.items.map(item => item.str || ''))
+        }
+        if (props.word) {
+          wordMatches = locateWordCitation(pages, props.quotes, props.citation.text)
+          pageNumber.value = wordMatches.keys().next().value || 1
+        } else {
+          spreadsheetMatch = locateSpreadsheetCitation(pages, props.citation.text)
+          pageNumber.value = spreadsheetMatch?.page || 1
+        }
+        citationPage.value = pageNumber.value
+      }
+      if (pageNumber.value > pdfDocument.numPages) {
         loading.value = false
         error.value = props.presentation ? '原文件中没有对应的幻灯片。' : '原 PDF 中没有该引用页。'
         return
@@ -60,7 +90,7 @@ onMounted(async () => {
   } catch (err) {
     if (!controller.signal.aborted) {
       loading.value = false
-      error.value = props.presentation ? err.message || '无法打开幻灯片预览。' : '无法打开 PDF 原文件。'
+      error.value = props.word ? err.message || '无法打开 Word 原文预览。' : props.spreadsheet ? err.message || '无法打开 Excel 原文预览。' : props.presentation ? err.message || '无法打开幻灯片预览。' : '无法打开 PDF 原文件。'
     }
   }
 })
@@ -73,7 +103,7 @@ onUnmounted(() => {
   if (fileUrl) URL.revokeObjectURL(fileUrl)
 })
 
-watch([pdf, width], async ([pdfDocument, available], _, onCleanup) => {
+watch([pdf, width, pageNumber], async ([pdfDocument, available], _, onCleanup) => {
   if (!pdfDocument || !available) return
   let active = true
   let render, textLayer
@@ -88,7 +118,7 @@ watch([pdf, width], async ([pdfDocument, available], _, onCleanup) => {
   message.value = ''
   fallback.value = false
   try {
-    const page = await pdfDocument.getPage(props.citation.page)
+    const page = await pdfDocument.getPage(pageNumber.value)
     if (!active) return
 
     const natural = page.getViewport({ scale: 1 })
@@ -113,13 +143,19 @@ watch([pdf, width], async ([pdfDocument, available], _, onCleanup) => {
       textLayer = new TextLayer({ textContentSource: page.streamTextContent(), container: layer, viewport })
       await textLayer.render()
       if (!active) return
-      const { ranges, partial } = citationTextRanges(textLayer.textContentItemsStr, props.citation.text)
+      const { ranges, partial } = props.word
+        ? wordMatches.get(pageNumber.value) || { ranges: [], partial: false }
+        : props.spreadsheet
+        ? (spreadsheetMatch?.page === pageNumber.value
+          ? { ...citationTextRanges(textLayer.textContentItemsStr, spreadsheetMatch.target), partial: spreadsheetMatch.partial }
+          : { ranges: [], partial: false })
+        : citationTextRanges(textLayer.textContentItemsStr, props.citation.text)
       const first = highlightRanges(sheet.value, textLayer.textDivs, ranges)
       if (first === null) {
         fallback.value = true
-        message.value = '已打开引用页，未能可靠匹配高亮位置。'
+        message.value = props.word ? '已打开 Word 原文预览，此页未定位到唯一引用位置。' : props.spreadsheet ? '已打开 Excel 原文预览，此页未定位到唯一引用位置。' : '已打开引用页，未能可靠匹配高亮位置。'
       } else {
-        const format = props.presentation ? '幻灯片' : 'PDF'
+        const format = props.word ? 'Word 文档' : props.spreadsheet ? 'Excel 表格' : props.presentation ? '幻灯片' : 'PDF'
         message.value = partial ? `已标出能与 ${format} 文字匹配的部分。` : `已在原 ${format} 中标出引用文字。`
         viewer.value.scrollTop = Math.max(0, first - viewer.value.clientHeight / 3)
       }
@@ -166,18 +202,25 @@ function highlightRanges(container, textDivs, ranges) {
 </script>
 
 <template>
-  <section class="pdf-preview" :aria-label="presentation ? '引用幻灯片' : 'PDF 引用页'">
-    <p class="pdf-page-number">{{ presentation ? `第 ${citation.page} 张幻灯片` : `PDF 第 ${citation.page} 页` }}</p>
+  <section class="pdf-preview" :aria-label="word ? 'Word 引用原文' : spreadsheet ? 'Excel 引用原文' : presentation ? '引用幻灯片' : 'PDF 引用页'">
+    <p class="pdf-page-number">{{ word ? `${citation.section || 'Word 原文'} · 预览第 ${pageNumber} 页` : spreadsheet ? `${citation.section} · 预览第 ${pageNumber} 页` : presentation ? `第 ${citation.page} 张幻灯片` : `PDF 第 ${citation.page} 页` }}</p>
     <p v-if="error" class="error-banner" role="alert">{{ error }}</p>
-    <p v-else class="muted" role="status">{{ loading ? (presentation ? '正在加载幻灯片…' : '正在加载 PDF 页面…') : message }}</p>
+    <p v-else class="muted" role="status">{{ loading ? (word ? '正在定位 Word 原文…' : spreadsheet ? '正在定位 Excel 原文…' : presentation ? '正在加载幻灯片…' : '正在加载 PDF 页面…') : message }}</p>
+    <div v-if="(spreadsheet || word) && pdf" class="pdf-navigation">
+      <button type="button" class="secondary-button" :disabled="pageNumber <= 1" @click="pageNumber--">上一页</button>
+      <span>{{ pageNumber }} / {{ pdf.numPages }}</span>
+      <button type="button" class="secondary-button" :disabled="pageNumber >= pdf.numPages" @click="pageNumber++">下一页</button>
+      <button v-if="spreadsheetMatch || (word && wordMatches.size)" type="button" class="secondary-button" @click="pageNumber = citationPage">定位引用</button>
+    </div>
     <div ref="viewer" class="pdf-scroll" tabindex="0" :aria-label="presentation ? '幻灯片' : 'PDF 页面'">
       <div ref="sheet" class="pdf-sheet"></div>
     </div>
-    <blockquote v-if="error || fallback" class="pdf-quote">{{ citation.text }}</blockquote>
+    <blockquote v-if="!word && !spreadsheet && (error || fallback)" class="pdf-quote">{{ citation.text }}</blockquote>
   </section>
 </template>
 
 <style scoped>
+.pdf-navigation { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin:10px 0; }
 .pdf-page-number { font-size: 13px; margin: 0 0 6px; }
 .pdf-scroll { display: grid; justify-items: center; max-height: max(180px, calc(100dvh - 260px)); overflow: auto; scrollbar-gutter: stable; padding: 12px; background: #edf1f5; }
 .pdf-scroll:has(.pdf-sheet:empty) { visibility: hidden; height: 0; padding-block: 0; }

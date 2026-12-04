@@ -129,3 +129,11 @@ export async function originalBlob(id, signal) {
   return URL.createObjectURL(await originalFile(id, signal))
 }
 
+
+export function wordPreviewFile(id, signal) {
+  return documentFile(id, 'word-preview', signal)
+}
+
+export function spreadsheetPreviewFile(id, signal) {
+  return documentFile(id, 'spreadsheet-preview', signal)
+}

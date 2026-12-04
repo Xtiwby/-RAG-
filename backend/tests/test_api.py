@@ -463,7 +463,7 @@ def test_pdf_pages_docx_sections_and_excel_rows(admin):
     doc=client.post('/api/documents',headers=admin,data={'knowledge_base_id':kid},files={'file':('chapter.docx',buffer.getvalue())}).json()
     finish_upload(admin,doc)
     detail=client.get(f"/api/documents/{doc['id']}",headers=admin).json()
-    assert detail['chunks'][1]['section']=='技术章节' and detail['chunks'][1]['page'] is None
+    assert any(c['section']=='技术章节' and c['page'] is None and '章节正文包含混合检索证据' in c['text'] for c in detail['chunks'])
     workbook=Workbook();workbook.active.title='召回指标';workbook.active.append(['检索模式','召回率']);workbook.active.append(['混合检索',0.95])
     buffer=io.BytesIO();workbook.save(buffer)
     doc=client.post('/api/documents',headers=admin,data={'knowledge_base_id':kid},files={'file':('evaluation.xlsx',buffer.getvalue())}).json()
@@ -835,7 +835,10 @@ def test_powerpoint_preview_requires_document_access_and_preserves_original(admi
     _, other = create_member(admin)
     assert client.get(url + '/presentation-preview', headers=other).status_code == 403
 
+    conversions = []
+
     def convert(command, directory):
+        conversions.append(command)
         assert (directory / 'slides.pptx').read_bytes() == original
         (directory / 'slides.pdf').write_bytes(b'%PDF-1.7\npreview')
         return 0
@@ -845,6 +848,9 @@ def test_powerpoint_preview_requires_document_access_and_preserves_original(admi
     preview = client.get(url + '/presentation-preview', headers=admin)
     assert preview.status_code == 200 and preview.headers['content-type'] == 'application/pdf'
     assert preview.content == b'%PDF-1.7\npreview'
+    assert client.get(url + '/presentation-preview', headers=admin).content == preview.content
+    assert len(conversions) == 1
+    assert client.get(url + '/presentation-preview', headers=other).status_code == 403
     assert client.get(url + '/original', headers=admin).content == original
 
 

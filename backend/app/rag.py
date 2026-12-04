@@ -56,6 +56,24 @@ def heading_only(text,section):
     numbered=re.fullmatch(r'\d+(?:\.\d+){1,5}\.?\s+([^\n.!?。！？]{2,100})',text)
     return bool(numbered and not re.search(r'(?<![A-Za-z0-9_])\d',numbered[1]))
 
+def named_document_query(query, items):
+    """Separate an explicitly named Chinese document from its content question."""
+    names={item['document_id']:item['name'] for item in items}
+    matches={}
+    for segment in re.findall(r'[\u4e00-\u9fff]{4,}',query):
+        for size in range(len(segment),3,-1):
+            phrases={segment[i:i+size] for i in range(len(segment)-size+1)}
+            found={phrase for phrase in phrases if any(phrase in name for name in names.values())}
+            if found:
+                matches.update({phrase:{did for did,name in names.items() if phrase in name} for phrase in found})
+                break
+    if not matches:return None,query
+    longest=max(matches,key=len)
+    remainder=query.replace(longest,' ')
+    if not any(len(term)>1 for term in terms(remainder)):return None,query
+    return matches[longest],remainder
+
+
 def json_lines(value,prefix=''):
     """Flatten API payloads into readable lines instead of one dense JSON blob."""
     lines=[]
@@ -84,20 +102,8 @@ def parse_local(path: Path, suffix,progress=None):
             if progress:
                 progress(i,len(reader.pages))
     elif suffix == 'docx':
-        with zipfile.ZipFile(path) as z:
-            root = ET.fromstring(z.read('word/document.xml'))
-        ns = {'w':'http://schemas.openxmlformats.org/wordprocessingml/2006/main'}
-        paragraphs=root.findall('.//w:p',ns)
-        for index,p in enumerate(paragraphs,1):
-            if progress:
-                progress(index,len(paragraphs))
-            text = ''.join(p.itertext()) if not p.findall('.//w:t',ns) else ''.join(n.text or '' for n in p.findall('.//w:t',ns))
-            if not text.strip():
-                continue
-            style = p.find('w:pPr/w:pStyle',ns)
-            if style is not None and re.search(r'heading|标题',str(style.attrib),re.I):
-                section = text.strip()
-            units.append({'page':None,'section':section,'text':text})
+        from .docx_text import extract
+        units = extract(path, progress)
     elif suffix == 'xlsx':
         try:
             from openpyxl import load_workbook
@@ -523,7 +529,7 @@ async def _retrieve_once(query,kb_ids,mode=None,top_k=None,rerank=None,expand_qu
     query_vectors={}
     preplanned=None
     async def plan(items):
-        queries, meta = await retrieval_planner.expand(query, kb_ids, items, wait_for_result=wait_for_rewrite)
+        queries, meta = await retrieval_planner.expand(query, kb_ids, items)
         if split_question and not any(route['group'].startswith('part-') for route in queries):
             parts = retrieval_planner.explicit_parts(query)
             if parts:
@@ -594,7 +600,8 @@ async def _retrieve_once(query,kb_ids,mode=None,top_k=None,rerank=None,expand_qu
     for variant in queries:
         language=variant['language'] if variant['language']!='original' else ('zh' if re.search(r'[\u4e00-\u9fff]',variant['query']) else 'en')
         route_weight=variant['weight']/language_counts[(variant['group'],language)]
-        q = set(terms(variant['query']))
+        named_ids,lexical_query = named_document_query(variant['query'],items) if mode=='keyword' else (None,variant['query'])
+        q = set(terms(lexical_query))
         bm25, vectors = lexical.rank(q)
         semantic = None
         if use_local:
@@ -616,7 +623,7 @@ async def _retrieve_once(query,kb_ids,mode=None,top_k=None,rerank=None,expand_qu
                     scores[i] += 1 / (60 + rank)
         candidates=[]
         topic=group_anchors.get(variant['group']) or anchor_docs.keys()
-        eligible=[i for i in range(len(items)) if not topic or any(items[i]['document_id'] in anchor_docs[a] for a in topic)]
+        eligible=[i for i in range(len(items)) if (named_ids is None or items[i]['document_id'] in named_ids) and (not topic or any(items[i]['document_id'] in anchor_docs[a] for a in topic))]
         for rank,i in enumerate(sorted(eligible,key=lambda i:scores[i],reverse=True)[:max(top_k*8,40)],1):
             coverage=len(q & body_terms[i])/max(1,len(q))
             # Single Chinese characters create many accidental matches (for
@@ -814,8 +821,12 @@ async def retrieve(query,kb_ids,mode=None,top_k=None,rerank=None,expand_queries=
     of adding latency (and model contention) to every successful question.
     """
     config=settings.get()
+    # A configured multilingual model is not evidence that it was used: BM25
+    # never invokes embeddings. Always plan bilingual lexical queries when
+    # enabled, even if unrelated same-language passages passed lexical gates.
+    effective_mode = mode or config.retrieval.mode
     local_first=(expand_queries and config.retrieval.cross_language
-                 and config.embedding.provider=='local')
+                 and config.embedding.provider=='local' and effective_mode != 'keyword')
     if not local_first:
         return await _retrieve_once(query,kb_ids,mode,top_k,rerank,expand_queries,
                                     split_question=split_question)

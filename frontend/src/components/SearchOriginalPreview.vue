@@ -2,6 +2,7 @@
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { api } from '../api'
 import DocumentOriginal from './DocumentOriginal.vue'
+import ImageCitationPreview from './ImageCitationPreview.vue'
 
 const PdfCitationPreview = defineAsyncComponent(() => import('./PdfCitationPreview.vue'))
 const props = defineProps({ result: { type: Object, required: true } })
@@ -10,12 +11,14 @@ const match = ref(null)
 const error = ref('')
 const context = ref(null)
 const controller = new AbortController()
+const word = computed(() => ['doc','docx'].includes(doc.value?.file_type) && doc.value?.has_original)
+const spreadsheet = computed(() => ['xls', 'xlsx'].includes(doc.value?.file_type) && doc.value?.has_original)
 const presentation = computed(() => ['ppt', 'pptx'].includes(doc.value?.file_type))
 const hasPage = computed(() => doc.value?.has_original &&
   (doc.value.file_type === 'pdf' || presentation.value) &&
   Number.isInteger(match.value?.page) && match.value.page > 0)
 const hasImage = computed(() => doc.value?.has_original &&
-  ['png', 'jpg', 'jpeg', 'webp'].includes(doc.value.file_type))
+  ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'tif', 'tiff', 'gif'].includes(doc.value.file_type))
 
 onMounted(async () => {
   const { document_id: documentId, chunk_id: chunkId } = props.result
@@ -50,10 +53,11 @@ onUnmounted(() => controller.abort())
     </header>
     <p v-if="error" class="error-banner" role="alert">{{ error }}</p>
     <p v-else-if="!doc" class="muted" role="status">正在定位原文…</p>
-    <PdfCitationPreview v-else-if="hasPage" :document-id="doc.id" :citation="match" :presentation="presentation" />
+    <PdfCitationPreview v-else-if="hasPage || spreadsheet || word" :document-id="doc.id" :citation="match" :presentation="presentation" :spreadsheet="spreadsheet" :word="word" />
+    <DocumentOriginal v-else-if="['md','html','htm'].includes(doc.file_type) && doc.has_original" :document-id="doc.id" :file-type="doc.file_type" :citation-text="match.text"/>
     <template v-else>
-      <DocumentOriginal v-if="hasImage" :document-id="doc.id" :file-type="doc.file_type" />
-      <p class="muted">{{ hasImage ? '图中缺少文字坐标，以下高亮解析出的命中文本。' : '此文档没有可定位的原文页，以下按片段显示原文上下文。' }}</p>
+      <ImageCitationPreview v-if="hasImage" :document-id="doc.id" :citation="match" />
+      <p class="muted">{{ hasImage ? '以下文字用于核对图片引用。' : '此文档没有可定位的原文页，以下按片段显示原文上下文。' }}</p>
       <div ref="context" class="preview-context" tabindex="0" aria-label="原文上下文">
         <article v-for="chunk in doc.chunks" :key="chunk.id">
           <small>{{ chunk.section }} · 片段 #{{ chunk.id }}</small>

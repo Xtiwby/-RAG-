@@ -748,6 +748,42 @@ def original(did:int,request:Request,user=Depends(current_user)):
     return object_storage.original_response(doc,doc['name'],range_header=request.headers.get('range'))
 
 
+class ImageHighlightBody(BaseModel):
+    chunk_id:int
+    quotes:list[str]=Field(default_factory=list,max_length=20)
+
+
+@app.post('/api/documents/{did}/image-highlights')
+def image_highlights(did:int,body:ImageHighlightBody,user=Depends(current_user)):
+    from . import image_highlights as highlights, evidence_matching
+    doc=document(user,did)
+    if doc['file_type'] not in ingestion.IMAGE_TYPES:
+        raise HTTPException(415,'此接口只支持图片引用')
+    chunk=s.one('SELECT * FROM chunks WHERE document_id=? AND id=?',(did,body.chunk_id))
+    if not chunk:raise HTTPException(404,'引用片段不属于此文档版本')
+    quotes=body.quotes or [chunk['text']]
+    if any(len(q)>8000 or not evidence_matching.locate_near_exact(q,chunk['text']) for q in quotes):
+        raise HTTPException(422,'高亮文字必须来自此引用片段')
+    if not object_storage.exists(doc):raise HTTPException(404,'原图片不可用')
+    coordinates=highlights.lines_for(doc)
+    boxes=highlights.match_lines(coordinates['lines'],quotes)
+    return {'boxes':boxes,'width':coordinates['width'],'height':coordinates['height']}
+
+
+@app.get('/api/documents/{did}/spreadsheet-preview')
+def preview_spreadsheet(did:int,user=Depends(current_user)):
+    doc=document(user,did)
+    return Response(presentation_preview.render_spreadsheet(doc), media_type='application/pdf',
+                    headers={'Cache-Control':'private, no-store'})
+
+
+@app.get('/api/documents/{did}/word-preview')
+def preview_word(did:int,user=Depends(current_user)):
+    doc=document(user,did)
+    return Response(presentation_preview.render_word(doc), media_type='application/pdf',
+                    headers={'Cache-Control':'private, no-store'})
+
+
 @app.get('/api/documents/{did}/presentation-preview')
 def preview_presentation(did:int,user=Depends(current_user)):
     doc=document(user,did)
@@ -1020,6 +1056,14 @@ async def prepare_question(body,user):
         prev=next((m['content'] for m in reversed(history) if m['role']=='user'),'')
         retrieval_query=(prev+' '+query)[-4000:]
     retrieval=question_retrieval_settings(last_retrieval,body.mode,body.rerank)
+    from . import table_counts
+    count_started = time.perf_counter()
+    count_result = await asyncio.to_thread(table_counts.answer, retrieval_query, ids)
+    if count_result:
+        meta = {'mode': retrieval['mode'], 'rerank_enabled': retrieval['rerank'],
+                'source': 'spreadsheet-count', 'retrieval_ms': round((time.perf_counter()-count_started)*1000),
+                'table_count': count_result['check']}
+        return ids,query,history,count_result['evidence'],meta,{'route':'low','results':[]}
     faq_result=None
     try:
         faq_result=await faq.search(query,ids,retrieval['mode'],min(body.top_k or 5,10),retrieval['rerank'])
@@ -1084,6 +1128,18 @@ async def qa_stream(body:QuestionBody,request:Request,user=Depends(current_user)
                     text,json.dumps([{'claim':text,'supported':True,'source':'published-faq'}],ensure_ascii=False),
                     json.dumps({'status':'covered','source':'published-faq'},ensure_ascii=False),mid))
                 yield rag.event('stage',stage='faq',message='已命中已发布标准问答')
+                yield rag.event('token',content=text)
+            elif meta.get('source') == 'spreadsheet-count':
+                authorize()
+                check = meta['table_count']
+                checks = [check]
+                text = check['text']
+                first_token_ms = round((time.perf_counter()-started)*1000)
+                coverage = {'status':'covered', 'source':'spreadsheet-count'}
+                s.execute('UPDATE messages SET verification=?,coverage=? WHERE id=?',
+                          (json.dumps(checks,ensure_ascii=False),json.dumps(coverage),mid))
+                yield rag.event('verification',checks=checks)
+                yield rag.event('coverage',assessment=coverage)
                 yield rag.event('token',content=text)
             elif not evidence:
                 text='当前知识库证据不足，无法可靠回答。请补充相关文档、完成文档解析，或缩小问题范围。'

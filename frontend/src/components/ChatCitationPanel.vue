@@ -2,6 +2,7 @@
 import { computed, defineAsyncComponent, onMounted, ref, watch } from 'vue'
 import { api } from '../api'
 import DocumentOriginal from './DocumentOriginal.vue'
+import ImageCitationPreview from './ImageCitationPreview.vue'
 import { isMediaDocument, mediaStartSeconds } from '../media-location.mjs'
 
 const PdfCitationPreview = defineAsyncComponent(() => import('./PdfCitationPreview.vue'))
@@ -16,7 +17,10 @@ const fragment = ref(null)
 const loading = ref(false)
 const error = ref('')
 const closeButton = ref(null)
+const word = computed(() => ['doc','docx'].includes(doc.value?.file_type) && doc.value?.has_original)
+const spreadsheet = computed(() => ['xls', 'xlsx'].includes(doc.value?.file_type) && doc.value?.has_original)
 const presentation = computed(() => ['ppt', 'pptx'].includes(doc.value?.file_type))
+const image = computed(() => ['png','jpg','jpeg','webp','bmp','tif','tiff','gif'].includes(doc.value?.file_type))
 const media = computed(() => isMediaDocument(doc.value))
 const mediaStart = computed(() => mediaStartSeconds(fragment.value?.section))
 const pdfPage = computed(() => (doc.value?.file_type === 'pdf' || presentation.value) && doc.value.has_original &&
@@ -73,12 +77,21 @@ watch([() => source.value?.document_id, () => source.value?.chunk_id], async ([d
         <p v-else-if="error" class="error-banner" role="alert">{{ error }}</p>
         <template v-else-if="fragment">
           <router-link class="text-button" :to="{path:`/documents/${doc.id}`,query:{chunk:fragment.id,view:'original'}}">打开原文页面</router-link>
-          <template v-if="media">
+          <template v-if="image">
+            <ImageCitationPreview v-if="doc.has_original" :key="`${doc.id}:${fragment.id}`" :document-id="doc.id" :citation="fragment" :quotes="source.highlightQuotes || []"/>
+            <p v-else class="error-banner">原图片不可用。</p>
+            <details class="image-citation-text"><summary>查看提取的引用文字</summary><p class="citation-quote">{{ fragment.text }}</p></details>
+          </template>
+          <template v-else-if="['md','html','htm'].includes(doc.file_type) && doc.has_original">
+            <DocumentOriginal :key="`${doc.id}:${fragment.id}`" :document-id="doc.id" :file-type="doc.file_type" :citation-text="fragment.text" :highlight-quotes="source.highlightQuotes || []"/>
+            <details class="image-citation-text"><summary>查看引用文字</summary><p class="citation-quote">{{fragment.text}}</p></details>
+          </template>
+          <template v-else-if="media">
             <p class="muted">{{ fragment.section || '引用时间未知' }}<template v-if="mediaStart !== null"> · 定位至 {{ mediaStart }} 秒</template></p>
             <DocumentOriginal v-if="doc.has_original" :key="doc.id" :document-id="doc.id" :file-type="doc.file_type" :start-seconds="mediaStart ?? 0"/>
             <p v-else class="error-banner">原始音视频不可用，无法播放此引用。</p>
           </template>
-          <PdfCitationPreview v-else-if="pdfPage" :key="`${doc.id}:${fragment.id}`" :document-id="doc.id" :citation="fragment" :presentation="presentation"/>
+          <PdfCitationPreview v-else-if="pdfPage || spreadsheet || word" :key="`${doc.id}:${fragment.id}`" :document-id="doc.id" :citation="fragment" :presentation="presentation" :spreadsheet="spreadsheet" :word="word" :quotes="source.highlightQuotes || []"/>
           <p v-else class="citation-quote"><span>{{doc.citation_context?.before}}</span><mark>{{fragment.text}}</mark><span>{{doc.citation_context?.after}}</span></p>
         </template>
       </template>
@@ -95,6 +108,8 @@ watch([() => source.value?.document_id, () => source.value?.chunk_id], async ([d
 .citation-options [aria-pressed="true"] { border-color: var(--primary); background: var(--primary-soft); color: var(--primary); }
 .citation-body { min-height: 0; overflow: auto; padding: 12px 16px 16px; }
 .citation-name { font-weight: 600; margin: 0 0 6px; overflow-wrap: anywhere; }
+.image-citation-text { margin-top: 12px; }
+.image-citation-text summary { cursor: pointer; color: var(--muted); }
 .citation-quote { margin: 12px 0 0; padding: 12px; background: #f6f8fa; white-space: pre-wrap; overflow-wrap: anywhere; }
 .citation-quote mark { background: #fff0a5; color: inherit; }
 </style>

@@ -4,6 +4,7 @@ import {useRoute,useRouter} from 'vue-router'
 import {api,download} from '../api'
 import {labelOf} from '../ui'
 import DocumentOriginal from '../components/DocumentOriginal.vue'
+import ImageCitationPreview from '../components/ImageCitationPreview.vue'
 import ProcessingPanel from '../components/ProcessingPanel.vue'
 import { isMediaDocument, mediaStartSeconds } from '../media-location.mjs'
 const PdfCitationPreview=defineAsyncComponent(()=>import('../components/PdfCitationPreview.vue'))
@@ -18,6 +19,8 @@ const originalPage=computed(()=>citation.value?.page||1)
 const media=computed(()=>isMediaDocument(doc.value))
 const mediaStart=computed(()=>mediaStartSeconds(citation.value?.section)??0)
 const imageTypes=['png','jpg','jpeg','webp','bmp','tif','tiff','gif']
+const word=computed(()=>['doc','docx'].includes(doc.value?.file_type)&&doc.value?.has_original)
+const spreadsheet=computed(()=>['xls','xlsx'].includes(doc.value?.file_type)&&doc.value?.has_original)
 const presentation=computed(()=>['ppt','pptx'].includes(doc.value?.file_type))
 const pageCitation=computed(()=>doc.value?.has_original&&citation.value?.page>0&&(doc.value.file_type==='pdf'||presentation.value))
 async function load(centerCitation=true){
@@ -82,13 +85,22 @@ async function vision(){busy.value=true;error.value='';try{const result=await ap
     <button type="button" class="secondary-button" :aria-pressed="activePane==='chunks'" @click="showChunks">检索片段</button>
   </div>
   <section v-if="activePane==='citation'&&citation" class="card document-context" aria-label="引用原文">
-    <template v-if="media">
+    <template v-if="imageTypes.includes(doc.file_type)">
+      <ImageCitationPreview v-if="doc.has_original" :key="`${doc.id}:${citation.id}`" :document-id="doc.id" :citation="citation"/>
+      <p v-else class="error-banner">原图片不可用。</p>
+      <details><summary>查看提取的引用文字</summary><p class="citation-context">{{citation.text}}</p></details>
+    </template>
+    <template v-else-if="['md','html','htm'].includes(doc.file_type)&&doc.has_original">
+      <DocumentOriginal :key="`${doc.id}:${citation.id}`" :document-id="doc.id" :file-type="doc.file_type" :citation-text="citation.text"/>
+      <details><summary>查看引用文字</summary><p class="citation-context">{{citation.text}}</p></details>
+    </template>
+    <template v-else-if="media">
       <h3>{{citation.section||'引用时间未知'}}</h3>
       <p v-if="mediaStartSeconds(citation.section)!==null" class="muted">定位至 {{mediaStart}} 秒</p>
       <DocumentOriginal v-if="doc.has_original" :key="doc.id" :document-id="doc.id" :file-type="doc.file_type" :start-seconds="mediaStart"/>
       <p v-else class="error-banner">原始音视频不可用，无法播放此引用。</p>
     </template>
-    <PdfCitationPreview v-else-if="pageCitation" :key="`${doc.id}:${citation.id}`" :document-id="doc.id" :citation="citation" :presentation="presentation"/>
+    <PdfCitationPreview v-else-if="pageCitation||spreadsheet||word" :key="`${doc.id}:${citation.id}`" :document-id="doc.id" :citation="citation" :presentation="presentation" :spreadsheet="spreadsheet" :word="word"/>
     <template v-else>
       <h3>{{citation.section||'原文上下文'}}</h3>
       <p class="muted">以下显示提取的原文，黄色标出引用文字。</p>

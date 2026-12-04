@@ -181,7 +181,7 @@ def install(app,auth,require,check_kb,document,ReportBody,source_lines):
     async def reindex_handler(row,payload,user):
         doc=document(user,payload['document_id'],True)
         units=json.loads(doc['structured'])
-        if not units and object_storage.exists(doc):
+        if (not units or doc['file_type']=='docx') and object_storage.exists(doc):
             async with object_storage.async_local_path(doc) as source:
                 units=await asyncio.to_thread(rag.parse_local,source,doc['file_type'])
         if not any(unit['text'].strip() for unit in units):
