@@ -10,9 +10,11 @@ import importlib.util
 import os
 import threading
 from abc import ABC, abstractmethod
+from functools import lru_cache
 from pathlib import Path
 
 import httpx
+from opencc import OpenCC
 
 from . import settings
 
@@ -23,6 +25,19 @@ LEGACY_TINY = 'Systran/faster-whisper-tiny'
 _lock = threading.Lock()
 _loaded = {}
 _state = {}
+
+
+@lru_cache(maxsize=1)
+def _simplified_chinese_converter():
+    return OpenCC('t2s.json')
+
+
+def _normalize_transcript(text, segments, language):
+    primary_language = language.strip().lower().replace('_', '-').split('-', 1)[0]
+    if primary_language not in {'zh', 'chinese', 'cmn', 'yue'}:
+        return text, segments
+    convert = _simplified_chinese_converter().convert
+    return convert(text), [{**segment, 'text': convert(segment['text'])} for segment in segments]
 
 
 class ASRProvider(ABC):
@@ -105,6 +120,7 @@ def _transcribe_once(path, config):
     text = ''.join(segment['text'] for segment in segments).strip()
     detected = getattr(info, 'language', '') or language or ''
     _state.update({'language': detected, 'device': device})
+    text, segments = _normalize_transcript(text, segments, detected)
     return text, segments, f'faster-whisper:{config.model}'
 
 
@@ -198,6 +214,7 @@ class OpenAICompatibleProvider(ASRProvider):
         text = str(payload.get('text') or '').strip()
         if not segments and text:
             segments = [{'start': 0.0, 'end': 0.0, 'text': text}]
+        text, segments = _normalize_transcript(text, segments, config.language or payload.get('language') or '')
         return text, segments, config.model
 
 

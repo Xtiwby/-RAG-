@@ -115,6 +115,7 @@ class AsrSettings(Strict):
 
 class OcrSettings(Strict):
     provider: Literal['vision','local'] = 'vision'
+    auto_image_ocr: bool = False
     pdf_auto_local: bool = True
     pdf_max_pages: int = Field(default=100,ge=1,le=500)
 

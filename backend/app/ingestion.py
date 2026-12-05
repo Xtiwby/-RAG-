@@ -102,16 +102,17 @@ def interrupted_job(row,message,status='failed'):
 
 async def run(row,payload,user,validate):
     did=payload['document_id'];stage='parse';progress=0
-    vision=payload.get('vision',False)
     stopped=threading.Event();callback_lock=threading.Lock()
     doc=s.one('SELECT * FROM documents WHERE id=?',(did,))
     if doc['status']=='ready':
         return {'document_id':did,'already_indexed':True}
+    config=settings.get()
+    ocr_config=config.ocr
+    vision=payload.get('vision',False) or (doc['file_type'] in IMAGE_TYPES and ocr_config.auto_image_ocr)
     transcribe=payload.get('transcribe',False)
-    if media.media_type(doc['file_type']) and not transcribe and not vision:
-        # Media uploads transcribe automatically once a service is configured; otherwise
-        # the user keeps the explicit 「开始语音转写」 action.
-        transcribe=bool(settings.get().media.auto_transcribe and media.asr_configured())
+    is_media=doc['file_type'] in media.MEDIA_TYPES
+    if is_media and config.media.auto_transcribe and not transcribe and not vision:
+        transcribe=media.asr_configured()
     def track(name,status,value,message):
         nonlocal stage,progress
         stage=name;progress=value
@@ -135,7 +136,7 @@ async def run(row,payload,user,validate):
             # New attempt resets pending downstream stages without erasing historical events.
             for name in ('chunk','index'):
                 record(did,name,'pending',0,'等待本次解析',row['id'],row['attempts'])
-        track('parse','running',0,'正在通过已配置的模型转录图片' if vision else
+        track('parse','running',0,'正在进行视觉解析' if vision else
               '正在提取音轨并转写' if transcribe else '正在解析原文件')
         async with object_storage.async_local_path(doc) as source:
             if vision and doc['file_type']!='pdf':
@@ -148,7 +149,7 @@ async def run(row,payload,user,validate):
             else:
                 units=await asyncio.to_thread(rag.parse_local,source,doc['file_type'],measured('parse','已解析'))
                 if doc['file_type']=='pdf' and any(not unit['text'].strip() for unit in units):
-                    if vision or (settings.get().ocr.provider=='local' and settings.get().ocr.pdf_auto_local):
+                    if vision or (ocr_config.provider=='local' and ocr_config.pdf_auto_local):
                         from . import pdf_ocr
                         units=await pdf_ocr.extract(source,units,lambda:validate(row),measured('parse','已识别 PDF 页'))
                     else:
@@ -162,10 +163,13 @@ async def run(row,payload,user,validate):
                 raise ValueError('视觉模型没有返回可索引文本')
             if transcribe:
                 raise ValueError('语音转写没有返回可索引文本')
-            message=('原图已保存，请点击「开始视觉解析」提取文字' if doc['file_type'] in IMAGE_TYPES else
-                     '原文件已保存，请点击「开始语音转写」提取文字' if doc['file_type'] in media.MEDIA_TYPES else
-                     '此 PDF 未提取到文本层，请点击「开始视觉解析」逐页识别' if doc['file_type']=='pdf' else
-                     '文件中没有可索引文本，请检查原件')
+            if is_media:
+                message=(f'自动转写未开始：{media.asr_unavailable_message()}' if config.media.auto_transcribe else
+                         '原文件已保存，请点击「开始语音转写」提取文字')
+            else:
+                message=('原图已保存，请点击「开始视觉解析」提取文字' if doc['file_type'] in IMAGE_TYPES else
+                         '此 PDF 未提取到文本层，请点击「开始视觉解析」逐页识别' if doc['file_type']=='pdf' else
+                         '文件中没有可索引文本，请检查原件')
             track('parse','needs_extraction',0,message)
             s.execute("UPDATE documents SET status='needs_extraction',parse_error=? WHERE id=?",(message,did))
             return {'document_id':did,'status':'needs_review'}

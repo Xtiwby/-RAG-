@@ -2,12 +2,13 @@ import io
 import sys
 import wave
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import httpx
 from fastapi import HTTPException
 
-from test_api import admin, application_lifespan, client, finish_upload, kb, wait_job
+from test_api import admin, application_lifespan, client, configured, finish_upload, kb, save_config, wait_job
 from app import asr, media, ocr, rag, settings
 
 
@@ -45,6 +46,22 @@ def test_local_provider_contract_without_network(monkeypatch, tmp_path):
     assert asyncio.run(asr.FasterWhisperProvider().transcribe(source, config)) == expected
 
 
+@pytest.mark.parametrize(('language', 'original', 'expected'), [
+    ('zh', '汽車故障診斷，OBD-II', '汽车故障诊断，OBD-II'),
+    ('ja', '自動車の故障診斷', '自動車の故障診斷'),
+])
+def test_local_transcript_uses_detected_language(monkeypatch, language, original, expected):
+    segment = SimpleNamespace(start=1.5, end=3.0, text=original)
+    model = SimpleNamespace(transcribe=lambda *args, **kwargs: ([segment], SimpleNamespace(language=language)))
+    monkeypatch.setattr(asr, '_load_local', lambda config: (model, 'cpu', 'int8'))
+    config = settings.AsrSettings(language='')
+
+    text, segments, _ = asr._transcribe_once('speech.wav', config)
+
+    assert text == expected
+    assert segments == [{'start': 1.5, 'end': 3.0, 'text': expected}]
+
+
 def test_cloud_provider_reports_quota_code():
     request = httpx.Request('POST', 'https://speech.example/v1/audio/transcriptions')
     response = httpx.Response(429, request=request,
@@ -72,15 +89,22 @@ def test_audio_upload_transcribes_into_timestamped_chunks(admin, monkeypatch):
     assert doc['media_meta']['duration_seconds'] >= 1.9
 
 
-def test_audio_without_service_waits_for_explicit_transcription(admin, monkeypatch):
-    monkeypatch.setattr(media, 'asr_configured', lambda: False)
+@pytest.mark.parametrize('auto_transcribe', [False, True])
+def test_audio_waits_when_automatic_transcription_is_disabled_or_unavailable(admin, configured, monkeypatch, auto_transcribe):
+    if not auto_transcribe:
+        save_config(admin, lambda config: config['media'].update(auto_transcribe=False))
+    monkeypatch.setattr(media, 'asr_configured', lambda: not auto_transcribe)
     doc = finish_upload(admin, submit(admin, kb(admin), '待转写.wav', wav_bytes(), 'audio/wav'))
     assert doc['status'] == 'needs_extraction'
     path = f"/api/documents/{doc['id']}"
     state = client.get(path + '/processing', headers=admin).json()
     assert state['can_continue_transcription'] and not state['can_continue_vision']
-    assert '开始语音转写' in doc['parse_error']
-    assert client.post(path + '/transcribe', headers=admin).status_code == 503
+    assert state['stages'][1]['message'] == doc['parse_error']
+    if auto_transcribe:
+        assert '自动转写未开始' in doc['parse_error'] and 'prepare_asr_model.py' in doc['parse_error']
+        assert client.post(path + '/transcribe', headers=admin).status_code == 503
+    else:
+        assert '开始语音转写' in doc['parse_error']
 
     monkeypatch.setattr(media, 'asr_configured', lambda: True)
     monkeypatch.setattr(media, 'transcribe', fake_transcribe)
@@ -139,12 +163,11 @@ def test_duration_is_parsed_from_the_ffmpeg_banner():
     assert media._parse_duration('no duration here') == 0.0
 
 
-def test_bmp_image_is_normalized_to_png_before_ocr(admin, monkeypatch):
+@pytest.mark.parametrize('auto_image_ocr', [False, True])
+def test_bmp_image_is_normalized_to_png_before_ocr(admin, configured, monkeypatch, auto_image_ocr):
     from PIL import Image
     image = io.BytesIO()
     Image.new('RGB', (12, 12), 'white').save(image, format='BMP')
-    doc = finish_upload(admin, submit(admin, kb(admin), '扫描件.bmp', image.getvalue(), 'image/bmp'))
-    assert doc['status'] == 'needs_extraction'
     seen = {}
 
     async def recognized(messages):
@@ -152,11 +175,19 @@ def test_bmp_image_is_normalized_to_png_before_ocr(admin, monkeypatch):
         yield 'BMP 识别结果'
 
     monkeypatch.setattr(rag, 'llm_stream', recognized)
-    submitted = client.post(f"/api/documents/{doc['id']}/vision-processing", headers=admin)
-    assert submitted.status_code == 202, submitted.text
-    assert wait_job(admin, submitted.json()['job_id'])['status'] == 'completed'
+    if auto_image_ocr:
+        save_config(admin, lambda config: config['ocr'].update(auto_image_ocr=True))
+    doc = finish_upload(admin, submit(admin, kb(admin), '扫描件.bmp', image.getvalue(), 'image/bmp'))
+    path = f"/api/documents/{doc['id']}"
+    if not auto_image_ocr:
+        assert doc['status'] == 'needs_extraction' and not seen
+        submitted = client.post(path + '/vision-processing', headers=admin)
+        assert submitted.status_code == 202, submitted.text
+        assert wait_job(admin, submitted.json()['job_id'])['status'] == 'completed'
+        doc = client.get(path, headers=admin).json()
+    assert doc['status'] == 'ready', doc
     assert seen['url'].startswith('data:image/png;base64,')
-    assert 'BMP 识别结果' in client.get(f"/api/documents/{doc['id']}", headers=admin).json()['chunks'][0]['text']
+    assert 'BMP 识别结果' in doc['chunks'][0]['text']
 
 
 def test_local_ocr_provider_requires_optional_package(monkeypatch):

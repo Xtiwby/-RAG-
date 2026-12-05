@@ -95,6 +95,7 @@ async function probe(target){probing.value=target;error.value='';success.value='
     <label class="field">识别语言<input v-model="config.asr.language" class="input" maxlength="20" placeholder="zh"/></label>
     <label class="field">转写超时秒数<input v-model.number="config.asr.timeout_seconds" class="input" type="number" min="30" max="1800" required/></label>
     <label class="field">图片 OCR 引擎<select v-model="config.ocr.provider" class="select"><option value="vision">视觉模型（Kimi，默认）</option><option value="local">本地 RapidOCR（需额外安装）</option></select></label>
+    <label class="check-line"><input v-model="config.ocr.auto_image_ocr" type="checkbox"/>上传图片后自动进行视觉解析</label>
      <label class="check-line"><input v-model="config.ocr.pdf_auto_local" type="checkbox"/>本地 OCR 模式下自动识别 PDF 扫描页</label>
      <label class="field">单次 PDF OCR 页数上限<input v-model.number="config.ocr.pdf_max_pages" class="input" type="number" min="1" max="500" required/></label>
     <label class="check-line"><input v-model="config.media.auto_transcribe" type="checkbox"/>上传后自动转写语音和视频</label>
@@ -105,7 +106,8 @@ async function probe(target){probing.value=target;error.value='';success.value='
    </div>
    <p v-if="config.asr.provider==='local'">本地转写不使用API密钥，模型必须通过 backend/prepare_asr_model.py 预先下载，上传时不会临时联网。small适合课程演示；自动设备模式优先CUDA，运行库不可用时回退CPU。</p>
    <p v-else-if="config.asr.provider==='api'">云端密钥只从 backend/.env 的 RAG_ASR_API_KEY 读取，界面不显示；密钥状态：{{credentials.asr?'已配置':'未配置'}}。</p>
-   <p>关闭自动转写后，音频和视频上传后需要手动点击「开始语音转写」。视频依赖 ffmpeg；本地 OCR 可自动逐页处理没有文本层的 PDF，并保留原页码；视觉 OCR 可能产生模型调用费用。</p></div></details>
+   <p>自动视觉解析使用所选图片 OCR 引擎，解析结果会进入检索索引。关闭后可在文档处理进度中点击「开始视觉解析」。视觉模型 OCR 可能产生调用费用。</p>
+   <p>关闭自动转写后，音频和视频上传后需要手动点击「开始语音转写」。视频依赖 ffmpeg；本地 OCR 可自动逐页处理没有文本层的 PDF，并保留原页码。</p></div></details>
    <details class="card settings-card"><summary>文档切分</summary><div class="settings-body"><div class="form-grid">
     <label class="field">片段长度（字符）<input v-model.number="config.chunk.size" class="input" type="number" min="100" max="8000" required/></label>
     <label class="field">重叠长度（字符）<input v-model.number="config.chunk.overlap" class="input" type="number" min="0" :max="Math.min(2000,config.chunk.size-1)" required/></label>
