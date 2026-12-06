@@ -707,18 +707,35 @@ def test_kb_admin_edit_archive_and_historical_scope(admin,monkeypatch):
     monkeypatch.setattr(rag,'llm_stream',fake_model)
     kid=kb(admin);doc=upload(admin,kid)
     user,headers=create_member(admin)
+    _,outsider=create_member(admin)
     client.put(f"/api/users/{user['id']}/grants",headers=admin,json={'grants':[{'knowledge_base_id':kid,'access':'write'}]})
     stream=events(client.post('/api/qa/stream',headers=headers,json={'query':'混合检索','knowledge_base_ids':[kid]}))
     cid=stream[0]['conversation_id']
     body={'name':'编辑后的知识库','description':'新说明','visibility':'private','status':'active'}
     assert client.patch(f'/api/knowledge-bases/{kid}',headers=headers,json=body).status_code==200
     assert client.patch(f'/api/knowledge-bases/{kid}',headers=headers,json={**body,'status':'archived'}).status_code==403
-    assert client.get('/api/knowledge-bases?include_inactive=true',headers=headers).status_code==403
     assert client.patch(f'/api/knowledge-bases/{kid}',headers=admin,json=body).json()['description']=='新说明'
     assert client.patch(f'/api/knowledge-bases/{kid}',headers=admin,json={**body,'status':'disabled'}).status_code==422
     assert client.patch(f'/api/knowledge-bases/{kid}',headers=admin,json={**body,'status':'archived'}).status_code==200
     assert kid not in [k['id'] for k in client.get('/api/knowledge-bases',headers=headers).json()]
-    assert kid in [k['id'] for k in client.get('/api/knowledge-bases?include_inactive=true',headers=admin).json()]
+    archive_list='/api/knowledge-bases?include_inactive=true'
+    response=client.get(archive_list,headers=headers)
+    assert response.status_code==200,response.text
+    library=next(row for row in response.json() if row['id']==kid)
+    assert library['status']=='archived' and not library['can_maintain']
+    assert kid not in [k['id'] for k in client.get(archive_list,headers=outsider).json()]
+    assert kid in [k['id'] for k in client.get(archive_list,headers=admin).json()]
+    archive_docs='/api/documents?include_inactive=true'
+    scoped_docs=f'{archive_docs}&knowledge_base_id={kid}'
+    assert doc['id'] not in [row['id'] for row in client.get('/api/documents',headers=headers).json()]
+    assert doc['id'] in [row['id'] for row in client.get(archive_docs,headers=headers).json()]
+    response=client.get(scoped_docs,headers=headers)
+    assert response.status_code==200,response.text
+    assert [(row['id'],row['can_maintain']) for row in response.json()]==[(doc['id'],False)]
+    assert doc['id'] not in [row['id'] for row in client.get(archive_docs,headers=outsider).json()]
+    assert client.get(scoped_docs,headers=outsider).status_code==403
+    assert client.get(f"/api/documents/{doc['id']}/original",headers=headers).status_code==200
+    assert client.delete(f"/api/documents/{doc['id']}",headers=headers).status_code==409
     assert client.post('/api/conversations',headers=headers,json={'knowledge_base_ids':[kid]}).status_code==409
     assert client.post('/api/qa/stream',headers=headers,json={'query':'混合检索','knowledge_base_ids':[kid]}).status_code==409
     assert client.post('/api/search',headers=headers,json={'query':'混合检索','knowledge_base_ids':[kid]}).status_code==409

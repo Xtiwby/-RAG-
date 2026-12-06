@@ -490,8 +490,6 @@ def put_grants(uid:int,body:GrantsBody,user=Depends(current_user)):
 
 @app.get('/api/knowledge-bases')
 def knowledge_bases(include_inactive:bool=False,user=Depends(current_user)):
-    if include_inactive and not user['system_admin']:
-        raise HTTPException(403,'仅系统管理员可管理归档知识库')
     ids=accessible_ids(user,include_inactive=include_inactive)
     if not ids:
         return []
@@ -587,8 +585,14 @@ def delete_kb(kid:int,user=Depends(current_user)):
     return {'ok':True}
 
 @app.get('/api/documents')
-def documents(knowledge_base_id:int|None=None,user=Depends(current_user)):
-    ids=selected_ids(user,single=knowledge_base_id)
+def documents(knowledge_base_id:int|None=None,include_inactive:bool=False,user=Depends(current_user)):
+    if not include_inactive:
+        ids=selected_ids(user,single=knowledge_base_id)
+    elif knowledge_base_id is None:
+        ids=historical_ids(user)
+    else:
+        check_kb(user,knowledge_base_id,allow_inactive=True)
+        ids=[knowledge_base_id]
     if not ids:
         return []
     marks=','.join('?' for _ in ids)
