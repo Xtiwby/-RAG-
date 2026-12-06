@@ -3,7 +3,8 @@ import asyncio
 import json
 import pytest
 from test_api import client,admin,application_lifespan,kb,upload,configured,save_config,create_member,wait_job,fake_model
-from app import ingestion,rag,retrieval_planner,report_retrieval,store,settings
+from test_api import events,finish_upload,make_pptx,response_text
+from app import ingestion,rag,retrieval_planner,report_retrieval,search_index,store,settings
 
 def enable(admin):
     save_config(admin,lambda cfg:cfg['retrieval'].update(cross_language=True))
@@ -156,14 +157,57 @@ def test_qa_splits_explicit_topics_without_paying_for_query_rewrite(admin, confi
     assert len(model_calls) == 1 and 'evidence_json' in model_calls[0]
 
 
-def test_slow_rewrite_continues_in_background_without_disabling_gates(admin,configured,monkeypatch):
+@pytest.mark.parametrize('indexed',[False,True])
+def test_chinese_qa_waits_for_rewrite_to_cite_a_short_english_slide(admin,configured,monkeypatch,indexed):
+    enable(admin)
+    kid=kb(admin)
+    uploaded=client.post('/api/documents',headers=admin,data={'knowledge_base_id':kid},
+                         files={'file':('controller.pptx',make_pptx(('Power supply: 24 V','Cooling: Ceramic heat sink')))})
+    assert uploaded.status_code==201,uploaded.text
+    doc=finish_upload(admin,uploaded.json())
+    assert doc['status']=='ready'
+    if indexed:
+        slide=store.one('SELECT id,text FROM chunks WHERE document_id=? AND page=1',(doc['id'],))
+        async def candidates(queries,*args):
+            return ({slide['id']} if any(q['language']=='en' for q in queries) else set()),{}
+        monkeypatch.setattr(search_index,'ready',lambda mode:True)
+        monkeypatch.setattr(search_index,'language_samples',lambda ids:[{**slide,'file_type':'pptx'}])
+        monkeypatch.setattr(search_index,'candidates',candidates)
+
+    calls=[]
+    monkeypatch.setattr(retrieval_planner,'rewrite_wait_seconds',lambda:.05)
+    monkeypatch.setenv('RAG_QA_VERIFICATION_MODE','citation-first')
+    async def model(messages,max_tokens=None):
+        request=json.loads(messages[-1]['content'])
+        if 'retrieval_queries_schema' in request:
+            calls.append(request['question'])
+            await asyncio.sleep(.25)
+            yield json.dumps({'chinese':'采用什么散热方案？','english':'What is the cooling method?','subquestions':[]})
+        else:
+            evidence=request['evidence_json'][0]
+            assert evidence['page']==1 and 'Ceramic heat sink' in evidence['text']
+            ref=evidence['reference']
+            yield json.dumps({'claims':[{'text':'采用陶瓷散热片。','references':[ref],
+                              'quotes':[{'reference':ref,'quote':'Ceramic heat sink'}]}],'insufficient':False})
+    monkeypatch.setattr(rag,'llm_stream',model)
+    output=events(client.post('/api/qa/stream',headers=admin,json={
+        'query':'采用什么散热方案？','knowledge_base_ids':[kid],'mode':'hybrid',
+    }))
+    assert calls==['采用什么散热方案?']
+    assert '采用陶瓷散热片' in response_text(output)
+    assert output[0]['pipeline']['query_expansion']['status']=='expanded'
+    assert output[0]['citations'][0]['document_id']==doc['id']
+    assert output[0]['citations'][0]['page']==1
+
+
+def test_empty_retrieval_reports_rewrite_timeout_without_disabling_gates(admin,configured,monkeypatch):
     enable(admin);save_config(admin,lambda cfg:cfg['retrieval'].update(query_rewrite_timeout_seconds=2))
     kid=kb(admin);upload(admin,kid,text='The Orion technical manual describes a calibrated measurement system using a ceramic controller and passive thermal cooling for the sensor enclosure during normal operation.')
     async def blocked(messages,max_tokens=None):
         await asyncio.sleep(4);yield '{}'
     monkeypatch.setattr(rag,'llm_stream',blocked)
     response=client.post('/api/search',headers=admin,json={'query':'不存在的中文量子水稻','knowledge_base_ids':[kid]}).json()
-    assert response['pipeline']['query_expansion']['status']=='background'
+    assert response['pipeline']['query_expansion']['status']=='degraded'
     assert response['results']==[]
 
 @pytest.mark.parametrize('path',['/api/search','/api/qa/stream'])

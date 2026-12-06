@@ -73,15 +73,21 @@ def ready(mode):
 def language_samples(kb_ids):
     if not kb_ids:
         return []
+    from .retrieval_planner import SLIDE_ENGLISH_PATTERN, URL_PATTERN
     marks=','.join('?' for _ in kb_ids)
+    scope=f'''FROM chunk_search x JOIN chunks c ON c.id=x.chunk_id
+        JOIN documents d ON d.id=x.document_id
+        WHERE x.knowledge_base_id IN ({marks}) AND d.deleted=0 AND d.status='ready'
+        AND d.id=(SELECT MAX(d2.id) FROM documents d2 WHERE d2.name=d.name
+            AND d2.knowledge_base_id=d.knowledge_base_id AND d2.deleted=0 AND d2.status='ready')'''
     samples=[]
     for flag in ('has_zh','has_en'):
-        row=s.one(f'''SELECT c.text FROM chunk_search x JOIN chunks c ON c.id=x.chunk_id
-            JOIN documents d ON d.id=x.document_id
-            WHERE x.knowledge_base_id IN ({marks}) AND x.{flag}=1
-            AND d.deleted=0 AND d.status='ready'
-            AND d.id=(SELECT MAX(d2.id) FROM documents d2 WHERE d2.name=d.name
-                AND d2.knowledge_base_id=d.knowledge_base_id AND d2.deleted=0 AND d2.status='ready') LIMIT 1''',kb_ids)
+        row=s.one(f'SELECT c.text,d.file_type {scope} AND x.{flag}=1 LIMIT 1',kb_ids)
+        if not row and flag=='has_en':
+            # Older indexes set has_en only for longer passages.
+            row=s.one(f'''SELECT c.text,d.file_type {scope} AND d.file_type IN ('ppt','pptx')
+                AND regexp_replace(c.text,?, '', 'g') ~ ? LIMIT 1''',
+                [*kb_ids,URL_PATTERN,SLIDE_ENGLISH_PATTERN])
         if row:samples.append(row)
     return samples
 

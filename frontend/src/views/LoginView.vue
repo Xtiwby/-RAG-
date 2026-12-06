@@ -6,8 +6,8 @@ import { api, saveSession } from '../api'
 
 const router = useRouter()
 const route = useRoute()
-const username = ref('')
-const password = ref('')
+const username = ref('admin')
+const password = ref('admin123')
 const error = ref('')
 const loading = ref(false)
 

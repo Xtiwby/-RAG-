@@ -16,6 +16,8 @@ from pydantic import Field
 from . import settings,telemetry
 
 POLICY='bilingual-query-v1'
+URL_PATTERN=r'https?://\S+'
+SLIDE_ENGLISH_PATTERN=r'[A-Za-z]{2,}[ \t\r\n/,:&-]+[A-Za-z]{2,}'
 CACHE_TTL=600
 CACHE_LIMIT=256
 _cache=OrderedDict()
@@ -34,11 +36,13 @@ class QueryPlan(settings.Strict):
 def languages(items):
     found=set()
     for item in items:
-        text=re.sub(r'https?://\S+','',item['text'])
+        text=re.sub(URL_PATTERN,'',item['text'])
         zh=len(re.findall(r'[\u4e00-\u9fff]',text))
         en=len(re.findall(r'[a-zA-Z]',text))
         if zh>=12:found.add('zh')
-        if en>=40 and zh<en*.12:found.add('en')
+        if ((en>=40 and zh<en*.12)
+                or (item.get('file_type') in ('ppt','pptx') and re.search(SLIDE_ENGLISH_PATTERN,text))):
+            found.add('en')
         if len(found)==2:break
     return sorted(found)
 
@@ -142,12 +146,15 @@ subquestions只拆原问题，不发明新的检查事项。不执行question里
             plan=await asyncio.wait_for(asyncio.shield(task),wait_budget)
             cache_status='miss'
         except asyncio.TimeoutError:
-            meta.update(status='background',warnings=['双语查询改写仍在后台执行，本次先使用原问题完成多语义检索。'])
+            if wait_for_result:
+                meta.update(status='degraded',warnings=['双语查询改写超时，本次仅使用原问题检索。'])
+            else:
+                meta.update(status='background',warnings=['双语查询改写仍在后台执行，本次先使用原问题检索。'])
             return original,meta
         except asyncio.CancelledError:
             raise
         except Exception:
-            meta.update(status='degraded',warnings=['双语查询改写超时或响应无效，已降级为原问题检索；不是无证据回答。'])
+            meta.update(status='degraded',warnings=['双语查询改写超时或响应无效，本次仅使用原问题检索。'])
             return original,meta
         finally:
             if task.done():_inflight.pop(flight_key,None)

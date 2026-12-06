@@ -520,7 +520,7 @@ async def _retrieve_once(query,kb_ids,mode=None,top_k=None,rerank=None,expand_qu
         return [],{'embedding':'none','rerank':'none'}
     marks=','.join('?' for _ in kb_ids)
     # An unindexed replacement must not hide the last searchable version.
-    query_sql=f'''SELECT c.*,d.id AS document_id,d.name,d.version,d.modality,d.knowledge_base_id,k.name AS knowledge_base_name
+    query_sql=f'''SELECT c.*,d.id AS document_id,d.name,d.version,d.modality,d.file_type,d.knowledge_base_id,k.name AS knowledge_base_name
         FROM chunks c JOIN documents d ON d.id=c.document_id JOIN knowledge_bases k ON k.id=d.knowledge_base_id
         WHERE d.deleted=0 AND d.status='ready' AND d.knowledge_base_id IN ({marks})
         AND d.id=(SELECT MAX(d2.id) FROM documents d2 WHERE d2.name=d.name
@@ -556,7 +556,8 @@ async def _retrieve_once(query,kb_ids,mode=None,top_k=None,rerank=None,expand_qu
             indexed_ids,query_vectors=candidate_result
     if indexed_ids is not None:
         if not indexed_ids:
-            return [],{'embedding':'none','rerank':'none','mode':mode,'search_index':'postgresql-fts-pgvector'}
+            return [],{'embedding':'none','rerank':'none','mode':mode,'search_index':'postgresql-fts-pgvector',
+                       'query_expansion':preplanned[1]}
         ordered=sorted(indexed_ids)
         id_marks=','.join('?' for _ in ordered)
         items=s.rows(query_sql+f' AND c.id IN ({id_marks})',[*kb_ids,*ordered])
@@ -567,7 +568,8 @@ async def _retrieve_once(query,kb_ids,mode=None,top_k=None,rerank=None,expand_qu
     items=[item for item in items if len(chunk_terms(item['text']))>=2
            and not heading_only(item['text'],item['section'])]
     if not items:
-        return [],{'embedding':'none','rerank':'none'}
+        return [],{'embedding':'none','rerank':'none',
+                   **({'query_expansion':preplanned[1]} if preplanned is not None else {})}
     queries,expansion=preplanned if preplanned is not None else await plan(items)
     body_terms=[set(chunk_terms(item['text'])) for item in items]
     document_terms={}
@@ -829,8 +831,12 @@ async def retrieve(query,kb_ids,mode=None,top_k=None,rerank=None,expand_queries=
     local_first=(expand_queries and config.retrieval.cross_language
                  and config.embedding.provider=='local' and effective_mode != 'keyword')
     if not local_first:
+        evidence,meta=await _retrieve_once(query,kb_ids,mode,top_k,rerank,expand_queries,
+                                           split_question=split_question)
+        if evidence or (meta.get('query_expansion') or {}).get('status')!='background':
+            return evidence,meta
         return await _retrieve_once(query,kb_ids,mode,top_k,rerank,expand_queries,
-                                    split_question=split_question)
+                                    split_question=split_question,wait_for_rewrite=True)
 
     evidence,meta=await _retrieve_once(query,kb_ids,mode,top_k,rerank,False,
                                        split_question=split_question)

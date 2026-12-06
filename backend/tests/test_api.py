@@ -787,12 +787,12 @@ def test_document_stage_events_failure_retry_and_atomic_index(admin,monkeypatch)
     assert client.get(f"/api/documents/{doc['id']}/processing",headers=other).status_code==403
 
 
-def make_pptx():
+def make_pptx(slide_texts=('第二页：关键词检索采用 BM25。','第一页：混合检索采用 RRF。')):
     buffer=io.BytesIO()
     with zipfile.ZipFile(buffer,'w') as z:
         z.writestr('ppt/presentation.xml','<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId id="256" r:id="rId2"/><p:sldId id="257" r:id="rId1"/></p:sldIdLst></p:presentation>')
         z.writestr('ppt/_rels/presentation.xml.rels','<Relationships><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide2.xml"/></Relationships>')
-        for i,text in ((1,'第二页：关键词检索采用 BM25。'),(2,'第一页：混合检索采用 RRF。')):
+        for i,text in enumerate(slide_texts,1):
             z.writestr(f'ppt/slides/slide{i}.xml',f'<p:sld xmlns:p="urn:p" xmlns:a="urn:a"><p:cSld><a:p><a:r><a:t>{text}</a:t></a:r></a:p><a:tbl><a:tr><a:tc><a:p><a:r><a:t>表格单元格 {i}</a:t></a:r></a:p></a:tc></a:tr></a:tbl></p:cSld></p:sld>')
     return buffer.getvalue()
 
