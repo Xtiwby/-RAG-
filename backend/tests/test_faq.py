@@ -3,8 +3,8 @@ import io
 
 from openpyxl import Workbook
 
-from test_api import application_lifespan, admin, client, create_member, events, kb, response_text, upload
-from app import rag, store
+from test_api import application_lifespan, admin, client, configured, create_member, events, kb, response_text, save_config, upload
+from app import local_models, rag, store
 
 
 def create_faq(headers, kid, chunk_id, question='检查发动机机油前需要做什么？'):
@@ -116,6 +116,37 @@ def test_high_confidence_faq_answers_without_calling_document_rag_or_kimi(admin,
     assert client.post(f'/api/faqs/feedback/{feedback_id}', headers=admin,
                        json={'helpful': True, 'reason': '标准答案正确'}).status_code == 200
     assert store.one('SELECT helpful FROM faq_feedback WHERE id=?', (feedback_id,))['helpful'] == 1
+
+
+def test_faq_embedding_failure_preserves_exact_match_and_skips_retry_in_qa(admin, configured, monkeypatch):
+    kid = kb(admin)
+    doc = upload(admin, kid, text='车辆应停在平坦地面，关闭发动机并等待数分钟后读取机油尺。')
+    item = create_faq(admin, kid, doc['chunks'][0]['id'])
+    assert client.post(f"/api/faqs/{item['id']}/lifecycle", headers=admin, json={'status': 'published'}).status_code == 200
+    save_config(admin, lambda cfg: (cfg['embedding'].update(provider='local', model='BAAI/bge-m3'),
+                                   cfg['reranking'].update(provider='local'),
+                                   cfg['retrieval'].update(cross_language=False)))
+    calls = []
+
+    def unavailable(config, texts, pairs):
+        calls.append(pairs)
+        raise TimeoutError
+
+    monkeypatch.setattr(local_models, '_infer', unavailable)
+    body = {'mode': 'hybrid', 'knowledge_base_ids': [kid]}
+    exact = events(client.post('/api/qa/stream', headers=admin, json={**body, 'query': '什么时候可以看机油尺？'}))
+    exact_meta = next(event for event in exact if event['type'] == 'meta')
+    assert exact_meta['pipeline']['source'] == 'faq'
+    assert exact_meta['pipeline']['local_model_fallback']['stage'] == 'embedding'
+    assert '关闭发动机' in response_text(exact)
+
+    unrelated = events(client.post('/api/qa/stream', headers=admin, json={**body, 'query': '机油能作为卫星通信电源吗？'}))
+    unrelated_meta = next(event for event in unrelated if event['type'] == 'meta')
+    assert unrelated_meta['pipeline']['source'] == 'document-rag'
+    assert unrelated_meta['pipeline']['effective_mode'] == 'keyword'
+    assert unrelated_meta['citations'] == []
+    assert '证据不足' in response_text(unrelated)
+    assert calls == [False, False]
 
 
 def test_faq_publish_requires_traceable_evidence(admin):

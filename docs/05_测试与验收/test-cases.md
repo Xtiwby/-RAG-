@@ -26,6 +26,7 @@
 | RAG-PARSE-016 | RAG-02 | P2 | 上传 JSON | 按 `key: value` 展平为多行片段 | **待补** `test_multiformat_v013.py::test_json_is_flattened` |
 | RAG-PARSE-017 | RAG-03 | P0 | 上传后解析失败，再修复 | 阶段事件 `upload=completed, parse=failed, chunk=pending`；重试后 100% 且事件含 attempt 1 failed / attempt 2 index | 已自动化 `test_api.py::test_document_stage_events_failure_retry_and_atomic_index` |
 | RAG-PARSE-018 | RAG-03 | P0 | 长文档 600 段 | `compact=true&chunk_id=` 返回 3 片且含目标片段；`limit=101` 返回 422 | 已自动化 `test_api.py::test_document_compact_window_locates_cited_chunk` |
+| RAG-PARSE-019 | RAG-02 | P1 | 有维护权限的知识库 | 上传[数学公式检索样例](../09_示例资料/数学公式检索样例.md)。打开原文预览。用关键词模式搜索「一元二次方程的两个根怎样计算？」和 `$ax^2+bx+c=0$`，再打开命中的原文。 | 行内和独立公式均排版显示。首条结果分别包含求根公式和一元二次方程的一般形式，章节为「二次方程求根公式」，并可在原文定位命中片段。 | `test_markdown_math.py` 验证检索；`markdown-preview.test.mjs` 验证公式解析和排版；原文定位可手工核对 |
 
 ### 附：样本补全脚本
 

@@ -145,10 +145,11 @@ async def candidates(queries,kb_ids,mode,top_k):
         found_ids=set()
         if mode=='keyword':
             return found_ids
+        from .local_models import InferenceUnavailable
         for variant in queries:
             vector=query_vectors[variant['query']]
             if len(vector)!=1024:
-                raise RuntimeError('pgvector 索引要求 BGE-M3 的 1024 维向量')
+                raise InferenceUnavailable('pgvector 索引要求 BGE-M3 的 1024 维向量')
             with s.connect() as connection:
                 # Filtered HNSW queries may need to scan beyond the first ANN batch.
                 connection.execute('SET LOCAL hnsw.iterative_scan = strict_order')

@@ -6,7 +6,7 @@ import { MoreHorizontal, Plus, Send, BookOpen, SlidersHorizontal, ChevronDown, M
 import { confirmAction,requestText,dateTime } from '../ui'
 import EvidenceText from '../components/EvidenceText.vue'
 import ChatCitationPanel from '../components/ChatCitationPanel.vue'
-import {embeddingLabel,retrievalModes} from '../retrieval'
+import {embeddingLabel,localModelFallbackLabel,retrievalModes} from '../retrieval'
 const question=ref(''),mode=ref('hybrid'),selected=ref([]),kbs=ref([]),sessions=ref([]),active=ref(null),messages=ref([])
 const opening=ref(false),error=ref(''),model=ref(null),rerank=ref(true),scroll=ref(null),showSettings=ref(false)
 const citationPreview=ref(null)
@@ -18,6 +18,8 @@ const resizingCitation=ref(false)
 const exporting=ref(false)
 const settingsDropdown=ref(null)
 const historyOpen=ref(false)
+const questionHistory=computed(()=>messages.value.filter(msg=>msg.role==='user').map(msg=>msg.content).reverse())
+let questionHistoryIndex=-1,questionDraft=''
 let citationTrigger=null,pollTimer=null
 const viewKey=ref(0),runVersion=ref(0),runs=new Map()
 const currentRun=computed(()=>{
@@ -107,6 +109,24 @@ async function refreshSessions(){sessions.value=await api('/api/conversations')}
 function scrollToBottom(){
   nextTick(()=>{if(scroll.value)scroll.value.scrollTop=scroll.value.scrollHeight})
 }
+function resetQuestionHistory(){
+  questionHistoryIndex=-1
+  questionDraft=''
+}
+function recallQuestion(event){
+  if(event.isComposing||event.keyCode===229||event.altKey||event.ctrlKey||event.metaKey||event.shiftKey)return
+  const history=questionHistory.value
+  if(!history.length)return
+  const {selectionStart,selectionEnd}=event.currentTarget
+  if(questionHistoryIndex===-1){
+    if(event.key==='ArrowDown'||selectionStart!==selectionEnd||question.value.slice(0,selectionStart).includes('\n'))return
+    questionDraft=question.value
+  }
+  event.preventDefault()
+  const step=event.key==='ArrowUp'?1:-1
+  questionHistoryIndex=Math.max(-1,Math.min(history.length-1,questionHistoryIndex+step))
+  question.value=questionHistoryIndex===-1?questionDraft:history[questionHistoryIndex]
+}
 function newChat(){
   if(opening.value)return
   closeCitation(false)
@@ -115,6 +135,7 @@ function newChat(){
   messages.value=[]
   selected.value=[]
   question.value=''
+  resetQuestionHistory()
   error.value=''
   showSettings.value=false
   resetRetrieval()
@@ -145,6 +166,7 @@ async function open(item){
     mode.value=data.retrieval_settings?.mode??lastRetrieval?.mode??model.value.retrieval.mode
     rerank.value=data.retrieval_settings?.rerank??lastRetrieval?.rerank_enabled??model.value.retrieval.rerank
     question.value=''
+    resetQuestionHistory()
     error.value=''
     showSettings.value=false
     scrollToBottom()
@@ -175,6 +197,7 @@ async function exportChat(){
 async function ask(){
   const text=question.value.trim();if(!text||busy.value)return
   if(!canAsk.value){error.value=active.value?'会话包含不可检索的知识库，请新建对话':'请选择至少一个已授权知识库';return}
+  resetQuestionHistory()
   showSettings.value=false
   error.value='';let metaReceived=false,finished=false
   const userMessage={role:'user',content:text,status:'complete'},assistant={role:'assistant',content:'',citations:[],status:'streaming'}
@@ -185,6 +208,7 @@ async function ask(){
     await streamApi('/api/qa/stream',{query:text,mode:mode.value,knowledge_base_ids:selected.value,conversation_id:active.value,rerank:rerank.value},(event)=>{
       if(event.type==='meta'){
         metaReceived=true;run.conversationId=event.conversation_id;assistant.id=event.message_id;assistant.citations=event.citations
+        assistant.retrieval=event.pipeline
         if(viewKey.value===run.viewKey){active.value=event.conversation_id;mode.value=event.pipeline?.mode??mode.value;rerank.value=event.pipeline?.rerank_enabled??rerank.value}
         refreshSessions().catch(()=>{})
       }
@@ -241,7 +265,8 @@ async function ask(){
 <div v-if="!messages.length" class="chat-empty"><div class="empty-symbol"><BookOpen :size="26"/></div><h3>从你的知识库开始提问</h3><p>选择知识库和检索方式后开始提问，回答会附上原文引用。</p></div>
 <div v-else ref="scroll" class="messages" aria-live="polite" aria-relevant="additions text">
 <article v-for="(msg,i) in messages" :key="msg.id||i" class="message" :class="msg.role"><header><strong>{{msg.role==='user'?'你':'知源助手'}}</strong><small>{{msg.status==='streaming'?'正在生成与核验…':msg.status==='interrupted'?'已中断':msg.status==='error'?'生成失败':dateTime(msg.created_at)}}</small></header>
-<EvidenceText compact preview-citations :content="msg.content || '正在检索资料、生成候选并核验证据，请稍候…'" :citations="msg.citations||[]" @select-citation="showSources(msg,$event)"/>
+<EvidenceText compact preview-citations render-math :content="msg.content || '正在检索资料、生成候选并核验证据，请稍候…'" :citations="msg.citations||[]" @select-citation="showSources(msg,$event)"/>
+<p v-if="msg.retrieval?.local_model_fallback" class="help" role="status">{{localModelFallbackLabel(msg.retrieval.local_model_fallback)}}</p>
 <div v-if="msg.role==='assistant'" class="message-tools"><button v-if="msg.citations?.length" class="text-button" @click="showSources(msg)">查看引用来源</button><template v-if="msg.id&&msg.status==='complete'"><button :class="{chosen:msg.feedback==='helpful'}" @click="feedback(msg,msg.feedback==='helpful'?'none':'helpful')">有帮助</button><button :class="{chosen:msg.feedback==='unhelpful'}" @click="feedback(msg,msg.feedback==='unhelpful'?'none':'unhelpful')">需改进</button></template></div>
 <p v-if="msg.status==='streaming'&&msg.stage" class="help" role="status">{{msg.stage}}</p>
 </article></div><div v-if="error" class="error-banner" role="alert">{{error}}</div>
@@ -280,7 +305,7 @@ async function ask(){
   </div>
   <div class="composer-input">
     <textarea v-model="question" aria-label="问题" rows="2" :placeholder="active?'输入追问，Ctrl + Enter 发送':'输入问题，Ctrl + Enter 发送'"
-      :disabled="busy" @keydown.ctrl.enter.prevent="ask"/>
+      :disabled="busy" @input="resetQuestionHistory" @keydown.up.down="recallQuestion" @keydown.ctrl.enter.prevent="ask"/>
     <div class="composer-actions">
       <small>{{active&&!canAsk?'会话包含不可检索的知识库，请新建对话':'回答基于资料，重要结论请核对引用'}}</small>
       <button v-if="currentRun" class="danger-button" @click="currentRun.controller.abort()">停止生成</button>

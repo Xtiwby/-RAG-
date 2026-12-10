@@ -14,6 +14,11 @@ _loaded={}
 _state={}
 
 
+class InferenceUnavailable(HTTPException):
+    def __init__(self, detail, status_code=503):
+        super().__init__(status_code, detail)
+
+
 def identity(model):
     if model not in SUPPORTED:
         raise ValueError('不支持的本地模型')
@@ -27,7 +32,7 @@ def identity(model):
         if not all((path/name).is_file() for name in required):
             raise ValueError()
     except (OSError,ValueError,KeyError,TypeError):
-        raise RuntimeError('本地模型文件未准备完整，请运行 backend/prepare_models.py；未退回词项算法') from None
+        raise RuntimeError('本地模型文件未准备完整，请运行 backend/prepare_models.py') from None
     return path,revision
 
 
@@ -118,9 +123,9 @@ async def _run(config,texts,pairs=False):
         telemetry.finish(call,'interrupted','本地推理请求已中止')
         raise
     except Exception as error:
-        message=str(error) if isinstance(error,RuntimeError) and ('请' in str(error) or '未退回' in str(error)) else '本地模型推理失败或超时，请检查运行状态、模型文件及显存；未退回词项算法'
+        message=str(error) if isinstance(error,RuntimeError) and '请' in str(error) else '本地模型推理失败或超时，请检查运行状态、模型文件及显存'
         telemetry.finish(call,'failure',message)
-        raise HTTPException(503,message) from None
+        raise InferenceUnavailable(message) from None
 
 
 async def embed(config,texts):

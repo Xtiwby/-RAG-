@@ -76,13 +76,15 @@ async function load() {
     const markdown = props.fileType === 'md'
     let html = source
     let quotes = props.highlightQuotes, context = props.citationText
+    let typesetMath
     if (markdown) {
-      const { marked } = await import('marked')
-      html = marked.parse(source)
+      const { parseMarkdownPreview, typesetMarkdownMath } = await import('../markdown-preview.mjs')
+      html = parseMarkdownPreview(source)
+      typesetMath = typesetMarkdownMath
       // Match visible text, not Markdown delimiters, link URLs or table pipes.
       const visible = value => {
         const page = document.implementation.createHTMLDocument()
-        page.body.innerHTML = marked.parse(value)
+        page.body.innerHTML = parseMarkdownPreview(value)
         page.querySelectorAll('script,style').forEach(element => element.remove())
         return page.body.textContent || ''
       }
@@ -94,7 +96,7 @@ async function load() {
       html = await renderHtmlCharts(html)
     }
     if (!signal.aborted) {
-      const content = isolatedPage(html, markdown, quotes, context)
+      const content = isolatedPage(html, markdown, quotes, context, typesetMath)
       web.value = content
     }
   } catch (err) {
@@ -120,7 +122,7 @@ function decodeText(bytes) {
   }
 }
 
-function isolatedPage(html, markdown, quotes, context) {
+function isolatedPage(html, markdown, quotes, context, typesetMath) {
   // Uploaded scripts remain disabled by both sandbox and CSP. Parent access
   // is used only to scroll to locally inserted citation marks. Remove directives
   // before composing the frame, and apply CSP before any uploaded content.
@@ -129,11 +131,13 @@ function isolatedPage(html, markdown, quotes, context) {
   page.querySelectorAll('base, meta[http-equiv], script, iframe, object, embed')
     .forEach(element => element.remove())
   highlightHtmlCitation(page, quotes, context)
+  typesetMath?.(page)
   const markdownStyle = markdown ? `<style>
     body{max-width:880px;margin:32px auto;padding:0 24px;font:16px/1.75 system-ui,sans-serif;color:#1e293b;overflow-wrap:anywhere}
     h1,h2,h3,h4{line-height:1.3;margin-top:1.5em} h1,h2{padding-bottom:.3em;border-bottom:1px solid #dfe5ec}
     pre{overflow:auto;padding:14px;background:#f4f6f9} blockquote{margin-inline:0;padding-inline-start:1em;border-inline-start:3px solid #ccd6e3}
     table{border-collapse:collapse}th,td{padding:6px 12px;border:1px solid #dfe5ec}img{max-width:100%}
+    .rag-math-block{overflow-x:auto;margin:1em 0;padding:.2em}
   </style>` : ''
   page.head.insertAdjacentHTML('afterbegin', `<meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">

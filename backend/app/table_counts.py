@@ -14,6 +14,11 @@ def normalize(value):
     return re.sub(r'\s+', '', unicodedata.normalize('NFKC', str('' if value is None else value))).strip('？?。')
 
 
+def _column_key(value):
+    # Treat the optional day suffix in a leading dotted date as query wording.
+    return re.sub(r'^(\d{1,2}\.\d{1,2})日(?!\d)', r'\1', normalize(value))
+
+
 def answer(question, kb_ids):
     match = re.fullmatch(r'(.+?)(?:有多少人|有几人|多少人|几人)([^？?。]+)[？?。]?', normalize(question))
     if not match or not kb_ids:
@@ -22,6 +27,7 @@ def answer(question, kb_ids):
     # Additional predicates, negation, dates or prose must not become cell filters.
     if not column or len(value) > 20 or any(x in value for x in ('不', '未', '没', '和', '或', '且')):
         return None
+    column_key = _column_key(column)
     marks = ','.join('?' for _ in kb_ids)
     documents = store.rows(f"""SELECT d.* FROM documents d
         WHERE d.knowledge_base_id IN ({marks}) AND d.deleted=0 AND d.status='ready'
@@ -33,13 +39,13 @@ def answer(question, kb_ids):
     for doc in documents:
         # A header must exist in the indexed original, not in an LLM rewrite.
         chunks = store.rows('SELECT * FROM chunks WHERE document_id=? ORDER BY ordinal', (doc['id'],))
-        if not any(column in [normalize(cell) for cell in c['text'].split(' | ')] for c in chunks):
+        if not any(_column_key(cell) == column_key for c in chunks for cell in c['text'].split(' | ')):
             continue
         matching_documents += 1
         if matching_documents > 1:
             return None
         try:
-            result = _scan(doc, chunks, column, value)
+            result = _scan(doc, chunks, column_key, value)
         except (OSError, ValueError, KeyError, zipfile.BadZipFile):
             return None
         if result:
@@ -50,7 +56,7 @@ def answer(question, kb_ids):
     return candidates[0]
 
 
-def _scan(doc, chunks, column, value):
+def _scan(doc, chunks, column_key, value):
     from openpyxl import load_workbook
     if not object_storage.exists(doc):
         return []
@@ -64,17 +70,20 @@ def _scan(doc, chunks, column, value):
                 if sheet.max_row > 100000 or sheet.max_column > 1000:
                     return []
                 rows = list(sheet.iter_rows(values_only=True))
-                headers = [(i, row) for i, row in enumerate(rows)
-                           if column in [normalize(v) for v in row] and '姓名' in [normalize(v) for v in row]]
+                headers = []
+                for i, row in enumerate(rows):
+                    keys = [_column_key(v) for v in row]
+                    if column_key in keys and '姓名' in keys:
+                        headers.append((i, keys))
                 if not headers:
                     continue
                 if len(headers) != 1:
                     return []
-                index, header = headers[0]
-                labels = [normalize(v) for v in header]
-                if labels.count(column) != 1 or labels.count('姓名') != 1:
+                index, keys = headers[0]
+                if keys.count(column_key) != 1 or keys.count('姓名') != 1:
                     return []
-                col, person = labels.index(column), labels.index('姓名')
+                col, person = keys.index(column_key), keys.index('姓名')
+                column = normalize(rows[index][col])
                 selected = []; names = set(); scanned = 0
                 for number, row in enumerate(rows[index + 1:], index + 2):
                     name, cell = normalize(row[person]), normalize(row[col])

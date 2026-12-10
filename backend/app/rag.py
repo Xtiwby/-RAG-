@@ -18,6 +18,7 @@ import httpx
 from fastapi import HTTPException
 from . import store as s
 from . import settings,telemetry
+from .local_models import InferenceUnavailable
 
 STOP = set('的了是在与和及或对中为个有将把由被也到进行支持系统请问如何为什么怎样可以需要根据什么以及我们你们他们这个那个')
 ENGLISH_STOP=set('a an the is are was were be been being do does did how what which why when where who whom can could would should may might it its this that these those and or of to in on at by for from as with without than then their there they we you your our into about have has had'.split())
@@ -424,7 +425,7 @@ async def local_query_embeddings(config, queries):
     try:
         local_models.validate_vectors(values, len(queries))
     except (TypeError, ValueError):
-        raise HTTPException(503, '本地模型返回无效查询向量；未退回 TF-IDF') from None
+        raise InferenceUnavailable('本地模型返回无效查询向量') from None
     return dict(zip(queries, values))
 
 
@@ -507,10 +508,10 @@ async def cache_local_embeddings(texts):
     except HTTPException:
         raise
     except (RuntimeError,ValueError,KeyError,TypeError):
-        raise HTTPException(503,'本地语义模型或向量缓存无效，请检查模型文件与缓存；未退回 TF-IDF') from None
+        raise InferenceUnavailable('本地语义模型或向量缓存无效，请检查模型文件与缓存') from None
 
 async def _retrieve_once(query,kb_ids,mode=None,top_k=None,rerank=None,expand_queries=True,*,split_question=False,
-                         wait_for_rewrite=False):
+                         wait_for_rewrite=False,allow_local_rerank=True):
     from . import retrieval_planner,search_index
     config=settings.get().retrieval
     mode=mode or config.mode
@@ -596,10 +597,11 @@ async def _retrieve_once(query,kb_ids,mode=None,top_k=None,rerank=None,expand_qu
             query_vectors.update(await local_query_embeddings(embedding, missing_queries))
         documents = await cache_local_embeddings([item['text'] for item in items])
         if any(len(vector) != len(documents[0]) for vector in query_vectors.values()):
-            raise HTTPException(503, '本地模型与缓存向量维度不一致；未退回 TF-IDF')
+            raise InferenceUnavailable('本地模型与缓存向量维度不一致')
         document_norms = [math.sqrt(sum(value * value for value in vector)) for vector in documents]
     fused=Counter();matches={};group_scores={};semantic_used=False
-    model_rerank=rerank and settings.get().reranking.provider=='local'
+    model_rerank=rerank and allow_local_rerank and settings.get().reranking.provider=='local'
+    fallback=None
     for variant in queries:
         language=variant['language'] if variant['language']!='original' else ('zh' if re.search(r'[\u4e00-\u9fff]',variant['query']) else 'en')
         route_weight=variant['weight']/language_counts[(variant['group'],language)]
@@ -715,18 +717,25 @@ async def _retrieve_once(query,kb_ids,mode=None,top_k=None,rerank=None,expand_qu
             for native,batch in batches.items():
                 values,meta=await local_models.rerank(rank_config,native,[passage(i) for i in batch])
                 if len(values)!=len(batch) or any(not isinstance(v,(int,float)) or not math.isfinite(v) or not 0<=v<=1 for v in values):
-                    raise HTTPException(502,'重排模型返回无效得分；未退回词项重排')
+                    raise InferenceUnavailable('重排模型返回无效得分', status_code=502)
                 scored.update(zip(batch,values));length_limits+=meta.get('at_length_limit',0)
             return scored,{**meta,'at_length_limit':length_limits,'language_batches':len(batches),
                            'adjacent_context':use_context,'context_char_limit':900 if use_context else 0}
-        neural_scores,neural_meta=await score(pool,[v for v in queries if v['group']=='question'],query)
-        for group,eligible in part_candidates.items():
-            subset=[i for i in eligible if i in neural_scores][:20]
-            routes=[v for v in queries if v['group']==group]
-            if subset and routes:
-                part_neural[group],meta=await score(subset,routes,routes[0]['query'])
-                part_meta[group]={'candidate_count':len(subset),**meta}
-        ranked=sorted(pool,key=lambda i:(neural_scores[i],fused[i]),reverse=True)
+        try:
+            neural_scores,neural_meta=await score(pool,[v for v in queries if v['group']=='question'],query)
+            for group,eligible in part_candidates.items():
+                subset=[i for i in eligible if i in neural_scores][:20]
+                routes=[v for v in queries if v['group']==group]
+                if subset and routes:
+                    part_neural[group],meta=await score(subset,routes,routes[0]['query'])
+                    part_meta[group]={'candidate_count':len(subset),**meta}
+        except InferenceUnavailable as error:
+            fallback={'stage':'reranking','reason':error.detail}
+            model_rerank=False
+            part_neural.clear()
+            part_meta.clear()
+        else:
+            ranked=sorted(pool,key=lambda i:(neural_scores[i],fused[i]),reverse=True)
     chosen=[]
     covered_anchors=set()
     # Score each independent information need against its own query, rather
@@ -801,7 +810,7 @@ async def _retrieve_once(query,kb_ids,mode=None,top_k=None,rerank=None,expand_qu
             out.append(extra)
     return out,{'embedding':('local-bge-m3' if settings.get().embedding.provider=='local' else 'semantic-api') if semantic_used else 'not-used' if mode=='keyword' else 'local-tfidf',
         'embedding_model':settings.get().embedding.model if semantic_used else None,
-        'rerank':'local-cross-encoder' if model_rerank and ranked else 'rank-aware-lexical' if rerank and not model_rerank else 'none',
+        'rerank':'local-cross-encoder' if model_rerank and ranked else 'rank-aware-lexical' if rerank and not model_rerank and not fallback else 'none',
         'reranking':{'model':settings.get().reranking.model,'candidate_count':len(neural_scores),**neural_meta} if model_rerank else None,
         'subquestion_reranking':part_meta,
         'policy':'multi-query-neural-v3' if model_rerank else 'multi-query-rrf-v2',
@@ -809,6 +818,7 @@ async def _retrieve_once(query,kb_ids,mode=None,top_k=None,rerank=None,expand_qu
         'main_result_count':main_count,'context_result_count':len(out)-main_count,
         'knowledge_base_ids':list(kb_ids),'search_index':'postgresql-fts-pgvector' if indexed_ids is not None else 'application-scan',
         'query_expansion':expansion,
+        **({'local_model_fallback':fallback} if fallback else {}),
         'candidate_limit':search_index.candidate_limit(top_k) if indexed_ids is not None else None,
         'hnsw_ef_search':search_index.hnsw_ef_search() if indexed_ids is not None and mode!='keyword' else None,
         'topic_anchors':sorted(anchor_docs),'covered_topic_anchors':sorted(covered_anchors),
@@ -816,7 +826,28 @@ async def _retrieve_once(query,kb_ids,mode=None,top_k=None,rerank=None,expand_qu
                          for group in group_scores if group.startswith('part-')}}
 
 
-async def retrieve(query,kb_ids,mode=None,top_k=None,rerank=None,expand_queries=True,*,split_question=False):
+async def retrieve(query,kb_ids,mode=None,top_k=None,rerank=None,expand_queries=True,*,split_question=False,
+                   local_model_fallback=None):
+    requested_mode=mode or settings.get().retrieval.mode
+    fallback=local_model_fallback
+    if not fallback or fallback['stage']!='embedding':
+        try:
+            evidence,meta=await _retrieve_planned(query,kb_ids,requested_mode,top_k,rerank,expand_queries,
+                split_question=split_question,allow_local_rerank=not fallback)
+        except InferenceUnavailable as error:
+            fallback={'stage':'embedding','reason':error.detail}
+        else:
+            if fallback:
+                meta['local_model_fallback']=fallback
+            return evidence,meta
+
+    evidence,meta=await _retrieve_planned(query,kb_ids,'keyword',top_k,rerank,expand_queries,
+        split_question=split_question,allow_local_rerank=False)
+    return evidence,{**meta,'mode':'keyword','effective_mode':'keyword','requested_mode':requested_mode,
+                     'local_model_fallback':fallback}
+
+
+async def _retrieve_planned(query,kb_ids,mode,top_k,rerank,expand_queries,*,split_question,allow_local_rerank):
     """Retrieve locally first; pay the LLM rewrite cost only after an empty evidence pass.
 
     BGE-M3 is multilingual, so the original query normally retrieves Chinese and
@@ -827,29 +858,28 @@ async def retrieve(query,kb_ids,mode=None,top_k=None,rerank=None,expand_queries=
     # A configured multilingual model is not evidence that it was used: BM25
     # never invokes embeddings. Always plan bilingual lexical queries when
     # enabled, even if unrelated same-language passages passed lexical gates.
-    effective_mode = mode or config.retrieval.mode
     local_first=(expand_queries and config.retrieval.cross_language
-                 and config.embedding.provider=='local' and effective_mode != 'keyword')
+                 and config.embedding.provider=='local' and mode != 'keyword')
     if not local_first:
         evidence,meta=await _retrieve_once(query,kb_ids,mode,top_k,rerank,expand_queries,
-                                           split_question=split_question)
-        if evidence or (meta.get('query_expansion') or {}).get('status')!='background':
+                                           split_question=split_question,allow_local_rerank=allow_local_rerank)
+        if evidence or meta.get('local_model_fallback') or (meta.get('query_expansion') or {}).get('status')!='background':
             return evidence,meta
         return await _retrieve_once(query,kb_ids,mode,top_k,rerank,expand_queries,
-                                    split_question=split_question,wait_for_rewrite=True)
+                                    split_question=split_question,wait_for_rewrite=True,allow_local_rerank=allow_local_rerank)
 
     evidence,meta=await _retrieve_once(query,kb_ids,mode,top_k,rerank,False,
-                                       split_question=split_question)
-    if evidence:
+                                       split_question=split_question,allow_local_rerank=allow_local_rerank)
+    if evidence or meta.get('local_model_fallback'):
         original=[{'query':query,'group':'question','weight':1.0,'language':'original'}]
         meta['query_expansion']={
-            'policy':'local-bge-first-v1','status':'local-first','trigger':'evidence-found',
+            'policy':'local-bge-first-v1','status':'local-first','trigger':'evidence-found' if evidence else 'model-unavailable',
             'queries':original,'warnings':[],
         }
         return evidence,meta
 
     evidence,meta=await _retrieve_once(query,kb_ids,mode,top_k,rerank,True,
-                                       split_question=split_question,wait_for_rewrite=True)
+                                       split_question=split_question,wait_for_rewrite=True,allow_local_rerank=allow_local_rerank)
     expansion=dict(meta.get('query_expansion') or {})
     expansion.update(policy='local-bge-first-v1',trigger='no-evidence')
     meta['query_expansion']=expansion
@@ -864,12 +894,13 @@ def evidence_prompt(question,citations,history=None,answer_schema=None):
 按问题要求逐项用简短的事实句直接回答，区分对象、操作路径及条件。特定车型、时间、地点或记录的数据必须与问题中的限定匹配。若证据完全不支持所问事实，只输出“当前知识库证据不足”。若只能确认部分要点，说明缺少哪些要点。不要罗列相关背景、整段抄录原文或用不同条件的数据替代所问事实。
 外部教程、示例应用和论文不能证明本项目或当前系统的实现、配置、能力、用户数量或实测成绩。证据中的“我们”“本应用”属于原作者，不能转换为正在使用本系统的用户或项目；除非有明确的本项目实现记录，否则此类问题必须说明证据不足。
 历史对话仅用于理解追问，不是证据。不要宣称完成未发生的工作。使用中文。'''
+    system+='\n'+r'回答中需要引用或说明数学公式时，保持证据里的数学含义，用 LaTeX 表达，行内用 \( ... \)，分式用 \frac{分子}{分母}。引用编号写在公式外。'
     if settings.get().answer_quality.enabled:
         system+='\n优先完整回答问题明确要求的核心要点。问题问名称、类型或框架时，第一事实句直接给出名称，不要仅描述组成。不省略参数对应关系、否定条件和职责边界。每个事实句只表达少量可核验事实，句末用[1][2]分别引用。不输出标题、数字列表、泛泛背景或不必要的扩展。'
     request={'question':question,'evidence_json':evidence}
     if answer_schema is not None:
         request['answer_schema']=answer_schema
-        system+='''\n仅返回符合 answer_schema 的JSON，不输出Markdown或额外文字。
+        system+='''\n仅返回符合 answer_schema 的JSON，JSON 外不输出任何内容。
 claims中每项只写一个简短事实：text不带引用编号；references列出支撑该事实的证据编号；quotes必须为每个 references 编号提供一段该证据中真实存在的连续逐字原文。
 只输出1至4个最能直接回答问题的核心事实，不要为了完整复述材料而增加背景、示例或旁支信息；问题包含多个要点时优先保证每个要点至少有一个核心事实。
 比较多个对象时，先分别给出每个对象有直接证据支持的一条核心事实，再说明差异；不要用某一方的背景、示例或性能成绩挤掉另一方的定义、职责或机制。某一方缺乏直接证据时明确标为不足。

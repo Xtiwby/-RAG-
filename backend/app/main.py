@@ -1151,16 +1151,18 @@ async def prepare_question(body,user):
     except HTTPException as error:
         faq_result={'query':query,'mode':retrieval['mode'],'route':'unavailable','results':[],
                     'elapsed_ms':0,'error':error.detail,'pipeline':{'embedding':'error','rerank':'none'}}
+    local_model_fallback=faq_result['pipeline'].get('local_model_fallback')
     if faq_result['route']=='high':
         match=faq_result['results'][0]
         meta={'mode':retrieval['mode'],'rerank_enabled':retrieval['rerank'],'retrieval_ms':faq_result['elapsed_ms'],
               'source':'faq','faq':{'route':'high','id':match['id'],'version':match['version'],'score':match['score'],
-                                    'pipeline':faq_result['pipeline']}}
+                                    'pipeline':faq_result['pipeline']},
+              **({'local_model_fallback':local_model_fallback} if local_model_fallback else {})}
         return ids,query,history,match['citations'],meta,faq_result
     from .retrieval_planner import explicit_parts
     started = time.perf_counter()
     evidence,meta=await rag.retrieve(retrieval_query,ids,retrieval['mode'],body.top_k,retrieval['rerank'],
-                                     split_question=bool(explicit_parts(query)))
+                                     split_question=bool(explicit_parts(query)),local_model_fallback=local_model_fallback)
     retrieved_count=len(evidence)
     evidence=evidence[:settings.get().chat.evidence_limit]
     meta={**meta,'mode':retrieval['mode'],'rerank_enabled':retrieval['rerank'],

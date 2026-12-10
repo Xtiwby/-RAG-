@@ -4,7 +4,7 @@ import { api } from '../api'
 import { labelOf } from '../ui'
 import RetrievalDetails from '../components/RetrievalDetails.vue'
 import SearchOriginalPreview from '../components/SearchOriginalPreview.vue'
-import { embeddingLabel, rerankLabel, retrievalModes } from '../retrieval'
+import { embeddingLabel, localModelFallbackLabel, rerankLabel, retrievalModes } from '../retrieval'
 
 const query = ref('')
 const mode = ref('hybrid')
@@ -85,7 +85,8 @@ async function run() {
       <div class="card-header">
         <div>
           <h3>检索结果</h3>
-          <p>找到 {{ data.total }} 条相关原文 · {{ data.elapsed_ms }} ms · {{ labelOf(data.mode) }}</p>
+          <p>找到 {{ data.total }} 条相关原文 · {{ data.elapsed_ms }} ms · {{ labelOf(data.pipeline.effective_mode || data.mode) }}</p>
+          <p v-if="data.pipeline.local_model_fallback" role="status">{{localModelFallbackLabel(data.pipeline.local_model_fallback)}}</p>
         </div>
       </div>
       <div class="card-body">

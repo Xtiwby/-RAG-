@@ -2,6 +2,7 @@
 import pytest
 from fastapi import HTTPException
 from test_api import client,admin,application_lifespan,kb,upload,configured,save_config,create_member,wait_job,finish_upload
+from test_api import events, fake_model, response_text
 from app import rag,local_models,settings,store,report_retrieval
 
 
@@ -149,26 +150,66 @@ def test_cache_hash_dedup_namespace_isolation_and_originals_preserved(admin,conf
     assert store.one('SELECT COUNT(*) n FROM embedding_cache WHERE namespace LIKE ?',('test-v09%',))['n']>=3
 
 
-def test_missing_model_and_inference_failure_are_not_lexical_fallback(admin,configured,monkeypatch):
-    kid=kb(admin);upload(admin,kid)
+@pytest.mark.parametrize('mode',['vector','hybrid'])
+def test_local_embedding_timeout_falls_back_to_keyword_search_and_qa(admin,configured,monkeypatch,mode):
+    kid=kb(admin);doc=upload(admin,kid)
     enable(admin,monkeypatch)
-    async def broken(*args,**kwargs):raise HTTPException(503,'本地模型不可用')
-    monkeypatch.setattr(local_models,'embed',broken)
-    result=client.post('/api/search',headers=admin,json={'query':'混合检索','mode':'vector','knowledge_base_ids':[kid]})
-    assert result.status_code==503 and '不可用' in result.text
-    save_config(admin,lambda cfg:cfg['embedding'].update(provider='tfidf'))
-    monkeypatch.setattr(local_models,'rerank',broken)
-    result=client.post('/api/search',headers=admin,json={'query':'混合检索','mode':'keyword','knowledge_base_ids':[kid]})
-    assert result.status_code==503
+    calls=[]
+    def broken(config,texts,pairs):
+        calls.append(pairs)
+        raise TimeoutError
+    monkeypatch.setattr(local_models,'_infer',broken)
+    monkeypatch.setattr(rag,'llm_stream',fake_model)
+    body={'query':'混合检索采用什么方式？','mode':mode,'knowledge_base_ids':[kid]}
+    result=client.post('/api/search',headers=admin,json=body)
+    assert result.status_code==200,result.text
+    result=result.json()
+    assert result['results'][0]['document_id']==doc['id']
+    assert result['pipeline']['effective_mode']=='keyword'
+    assert result['pipeline']['local_model_fallback']['stage']=='embedding'
+    assert result['pipeline']['rerank']=='rank-aware-lexical'
+    stream=events(client.post('/api/qa/stream',headers=admin,json=body))
+    meta=next(event for event in stream if event['type']=='meta')
+    assert meta['pipeline']['mode']==mode
+    assert meta['pipeline']['effective_mode']=='keyword'
+    assert meta['citations'][0]['document_id']==doc['id']
+    assert '[1]' in response_text(stream)
+    assert any(event['type']=='done' for event in stream)
+    assert calls==[False,False]
+
+
+def test_local_reranking_timeout_keeps_dense_retrieval(admin,configured,monkeypatch):
+    kid=kb(admin)
+    wanted=upload(admin,kid,name='manual.txt',text='The appliance uses a condensation coil to remove moisture from the ambient air.')
+    enable(admin,monkeypatch)
+    async def embed(config,texts):
+        return [[1.,0.] for _ in texts]
+    def broken(*args):
+        raise TimeoutError
+    monkeypatch.setattr(local_models,'embed',embed)
+    monkeypatch.setattr(local_models,'_infer',broken)
+    response=client.post('/api/search',headers=admin,json={
+        'query':'空气除湿的原理是什么？','mode':'vector','knowledge_base_ids':[kid],
+    })
+    assert response.status_code==200,response.text
+    result=response.json()
+    assert result['results'][0]['document_id']==wanted['id']
+    assert result['pipeline']['embedding']=='local-bge-m3'
+    assert result['pipeline']['rerank']=='none'
+    assert result['pipeline']['local_model_fallback']['stage']=='reranking'
 
 
 @pytest.mark.parametrize('score',[float('nan'),float('inf'),-1,2])
-def test_invalid_neural_scores_fail_closed(admin,configured,monkeypatch,score):
-    kid=kb(admin);upload(admin,kid)
+def test_invalid_neural_scores_are_discarded(admin,configured,monkeypatch,score):
+    kid=kb(admin);doc=upload(admin,kid)
     save_config(admin,lambda cfg:cfg['reranking'].update(provider='local'))
     async def bad(*args):return [score],{}
     monkeypatch.setattr(local_models,'rerank',bad)
-    assert client.post('/api/search',headers=admin,json={'query':'混合检索','knowledge_base_ids':[kid]}).status_code==502
+    result=client.post('/api/search',headers=admin,json={'query':'混合检索','mode':'keyword','knowledge_base_ids':[kid]})
+    assert result.status_code==200,result.text
+    result=result.json()
+    assert result['pipeline']['local_model_fallback']['stage']=='reranking'
+    assert result['results'][0]['document_id']==doc['id']
 
 
 def test_permissions_rechecked_after_neural_inference(admin,configured,monkeypatch):

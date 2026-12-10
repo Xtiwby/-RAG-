@@ -15,6 +15,7 @@ from fastapi import HTTPException
 
 from . import rag
 from . import settings
+from .local_models import InferenceUnavailable
 from . import store as s
 
 
@@ -365,6 +366,8 @@ async def _vector_scores(query, items):
     if config.provider == 'local':
         query_vector = (await rag.local_query_embeddings(config, [query]))[query]
         vectors = await rag.cache_local_embeddings(texts)
+        if len(query_vector) != len(vectors[0]):
+            raise InferenceUnavailable('问答对查询向量与缓存向量维度不一致')
         query_norm = math.sqrt(sum(value * value for value in query_vector)) or 1
         return [sum(a * b for a, b in zip(query_vector, vector)) /
                 (query_norm * (math.sqrt(sum(value * value for value in vector)) or 1)) for vector in vectors], 'local-bge'
@@ -389,35 +392,49 @@ async def search(query, kb_ids, mode='hybrid', top_k=5, rerank=True):
     lexical = _normalize(lexical_raw)
     vector = [0.0] * len(items)
     embedding = 'not-used'
+    fallback = None
+    effective_mode = mode
     if mode != 'keyword':
-        vector, embedding = await _vector_scores(query, items)
-        vector = [max(0.0, min(1.0, value)) for value in vector]
+        try:
+            vector, embedding = await _vector_scores(query, items)
+        except InferenceUnavailable as error:
+            effective_mode = 'keyword'
+            fallback = {'stage': 'embedding', 'reason': error.detail}
+        else:
+            vector = [max(0.0, min(1.0, value)) for value in vector]
 
     ranks = defaultdict(float)
-    signals = [lexical] if mode == 'keyword' else [vector] if mode == 'vector' else [lexical, vector]
+    signals = [lexical] if effective_mode == 'keyword' else [vector] if effective_mode == 'vector' else [lexical, vector]
     for signal in signals:
         for rank, index in enumerate(sorted(range(len(items)), key=lambda i: signal[i], reverse=True), 1):
             if signal[index] > 0:
                 ranks[index] += 1 / (60 + rank)
     max_rrf = max(ranks.values(), default=1)
-    base_scores = [lexical[index] if mode == 'keyword' else vector[index] if mode == 'vector' else (
+    base_scores = [lexical[index] if effective_mode == 'keyword' else vector[index] if effective_mode == 'vector' else (
         0.42 * lexical[index] + 0.48 * vector[index] + 0.10 * ranks[index] / max_rrf)
         for index in range(len(items))]
     neural = {}
     neural_meta = {}
-    if rerank and settings.get().reranking.provider == 'local':
+    if rerank and not fallback and settings.get().reranking.provider == 'local':
         from . import local_models
         config = settings.get().reranking
         pool = sorted(range(len(items)), key=lambda index: base_scores[index], reverse=True)[:config.candidate_k]
-        values, neural_meta = await local_models.rerank(config, query, [_search_text(items[index]) for index in pool])
-        if len(values) != len(pool) or any(not isinstance(value, (int, float)) or not math.isfinite(value) or not 0 <= value <= 1 for value in values):
-            raise HTTPException(502, '问答对重排模型返回无效得分；未静默改用词项重排')
-        neural = dict(zip(pool, values))
+        try:
+            values, neural_meta = await local_models.rerank(config, query, [_search_text(items[index]) for index in pool])
+            if len(values) != len(pool) or any(not isinstance(value, (int, float)) or not math.isfinite(value) or not 0 <= value <= 1 for value in values):
+                raise InferenceUnavailable('问答对重排模型返回无效得分', status_code=502)
+        except InferenceUnavailable as error:
+            fallback = {'stage': 'reranking', 'reason': error.detail}
+        else:
+            neural = dict(zip(pool, values))
     query_fold = ''.join(query.lower().split())
     results = []
+    exact_ids = set()
     for index, item in enumerate(items):
         questions = [item['standard_question'], *item['variants']]
         exact = any(query_fold == ''.join(question.lower().split()) for question in questions)
+        if exact:
+            exact_ids.add(item['id'])
         containment = any(query_fold in ''.join(question.lower().split()) or ''.join(question.lower().split()) in query_fold
                           for question in questions if question.strip())
         base = base_scores[index]
@@ -454,7 +471,8 @@ async def search(query, kb_ids, mode='hybrid', top_k=5, rerank=True):
     verified_keyword_match = bool(limits['high'] <= .80 and results and results[0].get('citations') and top_keyword_hits >= 2
                                   and results[0]['keyword_score'] >= .8
                                   and best >= max(limits['medium'], .70))
-    route = 'high' if unambiguous and (best >= limits['high'] or verified_keyword_match) else \
+    above_high = bool(results) and best >= limits['high'] and (not fallback or results[0]['id'] in exact_ids)
+    route = 'high' if unambiguous and (above_high or verified_keyword_match) else \
             'medium' if best >= limits['medium'] else 'low'
     return {'query': query, 'mode': mode, 'route': route, 'results': results,
             'elapsed_ms': round((time.perf_counter() - started) * 1000), 'thresholds': limits,
@@ -462,6 +480,7 @@ async def search(query, kb_ids, mode='hybrid', top_k=5, rerank=True):
                          'rerank': 'local-cross-encoder' if neural else 'question-match' if rerank else 'none',
                          'reranking': ({'model': settings.get().reranking.model,
                                         'candidate_count': len(neural), **neural_meta} if neural else None),
+                         **({'local_model_fallback': fallback, 'effective_mode': effective_mode} if fallback else {}),
                          'policy': 'faq-rrf-confidence-v1', 'margin': round(margin, 4),
                          'keyword_hits': top_keyword_hits}}
 
