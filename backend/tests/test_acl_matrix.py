@@ -1,4 +1,4 @@
-"""权限矩阵参数化；读取 docs/06_测试资源/tests/data/permissions.json，与 main.py 的 check_kb/grant_level 对齐。"""
+"""权限矩阵参数化，与 main.py 的 check_kb/grant_level 对齐。"""
 import json
 import uuid
 import pytest
@@ -8,7 +8,7 @@ from test_api import client, admin, application_lifespan, kb, upload, create_mem
 from app import rag
 from app import store
 
-DATA = Path(__file__).resolve().parents[2] / 'docs' / '06_测试资源' / 'tests' / 'data' / 'permissions.json'
+DATA = Path(__file__).resolve().parent / 'data' / 'permissions.json'
 
 
 def load():

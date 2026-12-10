@@ -117,11 +117,11 @@ flowchart LR
 
 | 工作台 | 知识问答 |
 | --- | --- |
-| ![工作台](docs/06_测试资源/screenshots-ui-v010/01-dashboard.jpg) | ![知识问答](docs/06_测试资源/screenshots-ui-v010/04-chat-rag.jpg) |
+| ![工作台](docs/06_测试资源/测试屏幕截图/screenshots-ui-v010/01-dashboard.jpg) | ![知识问答](docs/06_测试资源/测试屏幕截图/screenshots-ui-v010/04-chat-rag.jpg) |
 
 | 报告编辑 | 运行状态 |
 | --- | --- |
-| ![报告编辑](docs/06_测试资源/screenshots-ui-v010/06-report-editor.jpg) | ![运行状态](docs/06_测试资源/screenshots-ui-v010/11-operations.jpg) |
+| ![报告编辑](docs/06_测试资源/测试屏幕截图/screenshots-ui-v010/06-report-editor.jpg) | ![运行状态](docs/06_测试资源/测试屏幕截图/screenshots-ui-v010/11-operations.jpg) |
 
 ## 目录结构
 
@@ -391,7 +391,7 @@ pnpm build
 
 真实模型、MinIO 和 PostgreSQL 联调可能产生模型费用或写入测试记录，应在隔离知识库或测试环境中执行。
 
-扫描 PDF OCR、离线转写、真实 PostgreSQL/MinIO、本地 BGE 检索及当前生成模型的最新修复、实机结果和复现方法，见[遗留问题修复与实机验收](docs/05_测试与验收/测试报告与结果/remaining-2026-11-19.md)。该记录分别报告来源召回、生成答案复核与不同规模的性能，包含适用范围。
+扫描 PDF OCR、离线转写、真实 PostgreSQL/MinIO、本地 BGE 检索及当前生成模型的最新修复、实机结果和复现方法，见[遗留问题修复与实机验收](docs/05_测试与验收/test-results/测试报告与结果/remaining-2026-11-19.md)。该记录分别报告来源召回、生成答案复核与不同规模的性能，包含适用范围。
 
 五数据集端到端知识问答评测见[`test-results/qa-five-datasets-2026-11-16`](docs/05_测试与验收/test-results/qa-five-datasets-2026-11-16)：功能人工通过率95.45%，完整响应P50为6.76秒，P95为16.64秒。P50达到8秒目标，P95仍高于15秒目标；报告保留了失败题、人工改判原因和模型调用开销，未将检索召回率冒充问答准确率。
 
@@ -431,10 +431,10 @@ pnpm build
 - 四日迭代发布计划与验收记录（当前工作区缺少该文件）
 - 版本变更记录（当前工作区缺少该文件）
 - [本周需求追溯矩阵汇报 PPT](docs/07_周报与汇报/汇报PPT/知源RAG_本周项目汇报_20261127_需求追溯矩阵.pptx)
-- [182 条固定清单重测结果](docs/05_测试与验收/测试报告与结果/legacy-182-rerun-20261125.xml)
+- [182 条固定清单重测结果](docs/05_测试与验收/test-results/测试报告与结果/legacy-182-rerun-20261125.xml)
 - [存储与工作进程升级指南](docs/04_技术说明/storage-upgrade.md)
 - [多模态与数据源接入记录](docs/04_技术说明/multimodal-datasource-v012.md)
-- [0.12.0 单元测试与回归报告](docs/05_测试与验收/测试报告与结果/v0.12-test-report.md)
+- [0.12.0 单元测试与回归报告](docs/05_测试与验收/test-results/测试报告与结果/v0.12-test-report.md)
 - [五数据集知识问答功能与性能测试报告](docs/05_测试与验收/test-results/qa-five-datasets-2026-11-16/知识问答模块五数据集功能与性能测试报告_V2.0.md)
 - [本地语义检索升级说明](docs/04_技术说明/semantic-retrieval-v09.md)
 - [中英召回与报告分章检索记录](docs/04_技术说明/retrieval-v08.md)

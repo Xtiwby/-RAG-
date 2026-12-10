@@ -1,27 +1,33 @@
 """PostgreSQL adapter and audit SQL contracts, plus opt-in real-server parity."""
 import os
+from types import SimpleNamespace
+from unittest.mock import Mock
+
 import pytest
 from app import db_postgres
 
 
-def test_insert_or_ignore_is_translated():
+@pytest.mark.parametrize(
+    ('rowcount', 'returned_row', 'lastrowid'),
+    [(1, {'id': 1}, 1), (0, None, None)],
+    ids=['inserted', 'conflict'],
+)
+def test_insert_or_ignore_is_translated(rowcount, returned_row, lastrowid):
     """INSERT OR IGNORE → ON CONFLICT DO NOTHING。"""
-    class Inner:
-        def execute(self, sql, params=()):
-            self.last = sql
-            class Cur:
-                rowcount = 0
-                def fetchone(self): return {'id': 1}
-                def fetchall(self): return []
-                def __iter__(self): return iter(())
-            return Cur()
-    inner = Inner()
-    conn = db_postgres.Connection(inner)
-    result = conn.execute('INSERT OR IGNORE INTO roles(id,name,permissions) VALUES(?,?,?)', (1, 'x', '[]'))
-    assert result.lastrowid is None
-    assert 'ON CONFLICT DO NOTHING' in inner.last
-    assert result.lastrowid==1
-    assert '?' not in inner.last
+    cursor = SimpleNamespace(rowcount=rowcount, fetchone=Mock(return_value=returned_row))
+    execute = Mock(return_value=cursor)
+    conn = db_postgres.Connection(SimpleNamespace(execute=execute))
+    params = (1, 'x', '[]')
+
+    result = conn.execute('INSERT OR IGNORE INTO roles(id,name,permissions) VALUES(?,?,?)', params)
+
+    execute.assert_called_once_with(
+        'INSERT INTO roles(id,name,permissions) VALUES(%s,%s,%s) ON CONFLICT DO NOTHING RETURNING id',
+        params,
+    )
+    cursor.fetchone.assert_called_once_with()
+    assert result.rowcount == rowcount
+    assert result.lastrowid == lastrowid
 
 
 def test_begin_immediate_uses_advisory_lock():

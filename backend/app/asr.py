@@ -14,7 +14,6 @@ from functools import lru_cache
 from pathlib import Path
 
 import httpx
-from opencc import OpenCC
 
 from . import settings
 
@@ -29,14 +28,21 @@ _state = {}
 
 @lru_cache(maxsize=1)
 def _simplified_chinese_converter():
-    return OpenCC('t2s.json')
+    try:
+        from opencc import OpenCC
+        return OpenCC('t2s.json')
+    except ImportError:
+        return None
 
 
 def _normalize_transcript(text, segments, language):
     primary_language = language.strip().lower().replace('_', '-').split('-', 1)[0]
     if primary_language not in {'zh', 'chinese', 'cmn', 'yue'}:
         return text, segments
-    convert = _simplified_chinese_converter().convert
+    converter = _simplified_chinese_converter()
+    if converter is None:
+        return text, segments
+    convert = converter.convert
     return convert(text), [{**segment, 'text': convert(segment['text'])} for segment in segments]
 
 
