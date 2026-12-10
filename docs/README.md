@@ -43,7 +43,7 @@
 | --- | --- | --- |
 | screenshots-ui-v010 | [界面截图](06_测试资源/测试屏幕截图/screenshots-ui-v010/) | v0.10 界面截图 |
 | test-data | [测试数据](06_测试资源/11_20_RAG模块汇报截图/test-data/) | 测试集、标准答案、来源和数据集工具 |
-| tests | [自动化测试样本](06_测试资源/11_20_RAG模块汇报截图/test-data/tests/) | 权限矩阵及多格式自动化测试样本 |
+| tests | [多格式测试样本](06_测试资源/11_20_RAG模块汇报截图/test-data/tests/) · [权限矩阵](../backend/tests/data/permissions.json) | 多格式及权限自动化测试样本 |
 | test-results | [05_测试与验收/test-results](05_测试与验收/test-results/) | 历史执行结果、评测报告和证据 |
 | examples | [09_示例资料](09_示例资料/) | 功能验收示例 |
 
